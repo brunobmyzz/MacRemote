@@ -50,7 +50,9 @@ struct AddMCPServerSheet: View {
                 Section {
                     TextField("Name", text: $name, prompt: Text("Memory"))
                         .autocorrectionDisabled()
-                    note(nameProblem ?? "Its tools are listed under this name.", isProblem: nameProblem != nil)
+                    if let nameProblem {
+                        note(nameProblem, isProblem: true)
+                    }
 
                     Picker("Kind", selection: $kind) {
                         ForEach(Kind.allCases) { kind in

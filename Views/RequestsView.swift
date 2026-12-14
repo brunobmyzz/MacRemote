@@ -109,7 +109,18 @@ struct RequestsView: View {
             onCopyDetail: { row in
                 appModel.appendLog(level: .info, "Copied \(row.label) from a request.")
             },
-            expandAll: $expandAll
+            expandAll: $expandAll,
+            clientName: appModel.appDisplayName(for: interrupt),
+            newAppSetup: newAppSetupBinding(for: interrupt),
+            otherApps: appModel.connectedClients
+        )
+    }
+
+    private func newAppSetupBinding(for interrupt: PendingInterrupt) -> Binding<NewAppSetup>? {
+        guard case .authorization(let request) = interrupt else { return nil }
+        return Binding(
+            get: { appModel.newAppSetup(for: request.id) },
+            set: { appModel.newAppSetups[request.id] = $0 }
         )
     }
 
@@ -199,7 +210,7 @@ struct RequestsView: View {
 // MARK: - History rows
 
 /// Shared header chrome for history rows: tinted state word (AP-4), actor ·
-/// action, capability chip, time. Expansion uses the standard `▸ Details`
+/// action, a capability chip for Write and Destructive runs only, time. Expansion uses the standard `▸ Details`
 /// disclosure so ⌥-click expand-all works page-wide.
 private struct HistoryRowHeader: View {
     let stateWord: String
@@ -238,7 +249,9 @@ private struct HistoryRowHeader: View {
                 .font(.body)
                 .lineLimit(1)
 
-            if let capability {
+            // Read-only is the quiet default, so only a run that changes
+            // something carries a chip.
+            if let capability, capability != .readOnly {
                 StateChip(capability: capability)
             }
 
@@ -264,7 +277,7 @@ private struct ConnectionRequestHistoryRow: View {
                 stateWord: stateWord,
                 stateSymbol: stateSymbol,
                 tint: tint,
-                title: "\(request.clientName) · connect to this Mac",
+                title: "\(appModel.appDisplayName(trustID: request.clientTrustID, fallback: request.clientName) ?? request.clientName) · connect to this Mac",
                 capability: nil,
                 time: request.createdAt,
                 clientName: request.clientName,
@@ -341,7 +354,7 @@ private struct ToolRunHistoryRow: View {
                 stateWord: stateWord,
                 stateSymbol: stateSymbol,
                 tint: tint,
-                title: "\(request.clientName ?? "An app") · \(request.toolName)",
+                title: "\(appModel.appDisplayName(trustID: request.clientTrustID, fallback: request.clientName) ?? "An app") · \(request.toolName)",
                 capability: request.capability,
                 time: request.createdAt,
                 clientName: request.clientName,

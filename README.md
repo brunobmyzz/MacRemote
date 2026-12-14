@@ -28,9 +28,10 @@ The idea is simple: your Mac, your rules. You choose every tool an app can see. 
 
 ## What It Does
 
-- **Shares the tools you choose.** Add a command-line app, a single workflow
-  from one, or a whole bundle from the Library. Apps see tools whose **Share**
-  switch is on, and you can turn it off for any tool.
+- **Shares the tools you choose, with the apps you choose.** Add a
+  command-line app, a single workflow from one, or a whole bundle from the
+  Library. Share each tool with all your apps or only some of them, and stop
+  sharing it at any time.
 - **Keeps your skills in one place.** Write and edit your own skills in
   MacRemote, and share them with every app you connect, along with skills
   from your MCP servers and the ones already on your Mac. Apps without skills
@@ -51,8 +52,9 @@ The idea is simple: your Mac, your rules. You choose every tool an app can see. 
 - **Looks good in chat, if you want it to.** Apps that support MCP Apps can
   show results as cards; turn them on for all tools or only some. Every app
   also gets the result as text and structured data.
-- **Stays up on an always-on Mac.** MacRemote can open at login and bring your
-  own domain back online by itself after a restart.
+- **Stays up on an always-on Mac.** MacRemote can open at login, start its
+  server, and bring your tailnet address or your own domain back online by
+  itself after a restart.
 - **Works with my apps out of the box.** If you use RemCTL, NotesCTL,
   MailCTL, PhotoCTL, MusicCTL, or Apple Frames, MacRemote finds them, keeps
   their tools current, and knows how to share them safely. All of them are
@@ -89,7 +91,7 @@ ChatGPT or Claude), and at least one tool to share. You don't need Xcode,
 Homebrew, or a Cloudflare account. MacRemote installs and verifies the one
 helper it needs by itself.
 
-1. **Download it.** Get `MacRemote-1.3.2-macos-universal2.zip` from the
+1. **Download it.** Get `MacRemote-1.4-macos-universal2.zip` from the
    [latest release](https://github.com/viticci/MacRemote/releases) on GitHub.
 2. **Install it.** Unzip it, move **MacRemote** to Applications, and open it.
    It's signed and notarized by Apple, so it opens like any other app.

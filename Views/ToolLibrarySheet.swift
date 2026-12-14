@@ -20,7 +20,7 @@ enum ToolLibraryTab: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .bundles: "shippingbox"
-        case .found: "sparkle.magnifyingglass"
+        case .found: "magnifyingglass"
         case .presets: "list.star"
         case .custom: "slider.horizontal.3"
         }
@@ -274,7 +274,7 @@ struct ToolLibrarySheet: View {
                 EmptyState(
                     "No bundle selected",
                     systemImage: "shippingbox",
-                    message: "Pick a bundle to see every tool inside before you install anything."
+                    message: "Pick a bundle to see every tool inside before you add anything."
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -349,14 +349,16 @@ struct ToolLibrarySheet: View {
 
         return HStack(spacing: Space.s2) {
             Image(systemName: preset.category.iconSystemImage)
-                .foregroundStyle(preset.category.iconTint)
+                .foregroundStyle(.secondary)
                 .frame(width: 20)
                 .accessibilityHidden(true)
             Text(preset.name)
                 .lineLimit(1)
-            Text(preset.mode.displayTitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if preset.mode == .cliAdapter {
+                Text(preset.mode.displayTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             if state == .updateAvailable {
                 Text("Update Available")
@@ -366,7 +368,7 @@ struct ToolLibrarySheet: View {
                 Text("Added ✓")
                     .font(TypeRamp.chip)
                     .foregroundStyle(.green)
-            } else {
+            } else if preset.capability != .readOnly {
                 StateChip(capability: preset.capability)
             }
         }
@@ -381,10 +383,10 @@ struct ToolLibrarySheet: View {
         if installed < total {
             let remaining = total - installed
             return hasUpdates
-                ? "\(installed) of \(total) already installed — update first, then install the remaining \(remaining)."
-                : "\(installed) of \(total) already installed — install the remaining \(remaining)?"
+                ? "\(installed) of \(total) already added. Update them first, then add the other \(remaining)."
+                : "\(installed) of \(total) already added."
         }
-        return total == 1 ? "Already installed." : "All \(total) tools are already installed."
+        return total == 1 ? "Already added." : "All \(total) tools are already added."
     }
 
     // MARK: Found on This Mac — the scan home
@@ -419,10 +421,13 @@ struct ToolLibrarySheet: View {
     }
 
     private var foundHeader: some View {
+        // The tab list already names the tab, so the header starts with
+        // what it holds.
         VStack(alignment: .leading, spacing: Space.s1) {
-            HStack(spacing: Space.s2) {
-                Text("Found on This Mac")
-                    .font(TypeRamp.cardTitle)
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                Text("Command-line tools already installed on this Mac: curated presets plus everything a scan turns up.")
+                    .font(TypeRamp.rowDetail)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Button {
                     isScanInfoPresented = true
@@ -446,9 +451,6 @@ struct ToolLibrarySheet: View {
                     .frame(width: 400)
                 }
             }
-            Text("Command-line tools already installed on this Mac — curated presets plus everything a scan turns up.")
-                .font(TypeRamp.rowDetail)
-                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -682,13 +684,13 @@ struct ToolLibrarySheet: View {
 
     private var invitationBlock: some View {
         VStack(spacing: Space.s3) {
-            Image(systemName: "sparkle.magnifyingglass")
+            Image(systemName: "magnifyingglass")
                 .font(.title2)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Text("Find more tools on this Mac")
                 .font(TypeRamp.cardTitle)
-            Text("MacRemote reads names, versions, and install records from Homebrew, npm, Python tool folders, and the folders on your PATH. It never runs what it finds. Nothing leaves this Mac. Tools it finds aren't added — and never shared — until you choose them.")
+            Text("Scanning reads install records and never runs anything. Nothing is added until you choose it.")
                 .font(TypeRamp.rowDetail)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -704,7 +706,7 @@ struct ToolLibrarySheet: View {
     private var foundNothingState: some View {
         EmptyState(
             "No command-line tools found",
-            systemImage: "sparkle.magnifyingglass",
+            systemImage: "magnifyingglass",
             message: "MacRemote looked in Homebrew, npm, Python tool folders, and the folders on your PATH. Install a tool, then scan again.",
             actionTitle: "Scan Again",
             action: { startScan() }
@@ -738,6 +740,10 @@ struct ToolLibrarySheet: View {
                 )
                 ForEach(providers) { provider in
                     FirstPartyProviderRow(provider: provider)
+                        .padding(.leading, Space.s6)
+                }
+                if !providers.isEmpty {
+                    FirstPartyProviderRow.provenanceNote
                         .padding(.leading, Space.s6)
                 }
                 ForEach(presets) { preset in
@@ -776,7 +782,7 @@ struct ToolLibrarySheet: View {
                     .accessibilityLabel(presetAccessibilityLabel(preset, installed: installed))
 
                 Image(systemName: preset.category.iconSystemImage)
-                    .foregroundStyle(preset.category.iconTint)
+                    .foregroundStyle(.secondary)
                     .frame(width: 18)
                     .accessibilityHidden(true)
 
@@ -795,7 +801,9 @@ struct ToolLibrarySheet: View {
 
                 Spacer()
 
-                StateChip(capability: preset.capability)
+                if preset.capability != .readOnly {
+                    StateChip(capability: preset.capability)
+                }
 
                 if state == .updateAvailable {
                     Button("Update") {
@@ -1499,7 +1507,6 @@ struct ToolLibrarySheet: View {
     private var presetsTab: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             tabHeader(
-                title: "Presets",
                 caption: presetAppGroups.isEmpty
                     ? "Single-tool recipes — add one as-is, or customize it first."
                     : "Add an app's complete set, or add and customize one tool at a time."
@@ -1616,6 +1623,7 @@ struct ToolLibrarySheet: View {
             ForEach(providers) { provider in
                 mcpProviderRow(provider)
             }
+            FirstPartyProviderRow.provenanceNote
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1730,16 +1738,15 @@ struct ToolLibrarySheet: View {
                 }
                 .controlSize(.small)
             case .current:
-                Button("All Added ✓") {}
-                    .controlSize(.small)
-                    .disabled(true)
+                Text("All added")
+                    .font(TypeRamp.rowDetail)
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
     private func appGroupAddButtonTitle(remaining: Int) -> String {
-        guard remaining > 0 else { return "All Added ✓" }
-        return remaining == 1 ? "Add 1 Tool" : "Add \(remaining) Tools"
+        remaining == 1 ? "Add 1 Tool" : "Add \(remaining) Tools"
     }
 
     private func presetRow(_ preset: DefaultToolPreset) -> some View {
@@ -1748,16 +1755,18 @@ struct ToolLibrarySheet: View {
         return VStack(alignment: .leading, spacing: Space.s1) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                 Image(systemName: preset.category.iconSystemImage)
-                    .foregroundStyle(preset.category.iconTint)
+                    .foregroundStyle(.secondary)
                     .frame(width: 20)
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: Space.s1) {
                     HStack(spacing: Space.s2) {
                         Text(preset.name)
-                        Text(preset.mode.displayTitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if preset.mode == .cliAdapter {
+                            Text(preset.mode.displayTitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if state == .updateAvailable {
                             Text("Update Available")
                                 .font(TypeRamp.chip)
@@ -1776,14 +1785,14 @@ struct ToolLibrarySheet: View {
 
                 Spacer()
 
-                Button("Customize & Save") {
+                Button("Customize & Save…") {
                     draft = preset.draft
                     customError = nil
                     tab = .custom
                 }
                 .controlSize(.small)
 
-                Button(state == .updateAvailable ? "Update" : "Just Add") {
+                Button(state == .updateAvailable ? "Update" : "Add") {
                     if state == .updateAvailable {
                         rowErrors[preset.id] = appModel.updateUserToolFromCatalog(id: preset.toolID)
                     } else {
@@ -1810,10 +1819,7 @@ struct ToolLibrarySheet: View {
 
     private var customTab: some View {
         VStack(spacing: 0) {
-            tabHeader(
-                title: "Custom",
-                caption: "Define one executable and exactly how apps can call it."
-            )
+            tabHeader(caption: "Define one executable and exactly how apps can call it.")
             .padding(Space.s4)
 
             Divider()
@@ -1832,15 +1838,12 @@ struct ToolLibrarySheet: View {
         }
     }
 
-    private func tabHeader(title: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: Space.s1) {
-            Text(title)
-                .font(TypeRamp.cardTitle)
-            Text(caption)
-                .font(TypeRamp.rowDetail)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    /// One line on what the tab is for; the tab list already names it.
+    private func tabHeader(caption: String) -> some View {
+        Text(caption)
+            .font(TypeRamp.rowDetail)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Footer
@@ -1867,9 +1870,9 @@ struct ToolLibrarySheet: View {
                         .buttonStyle(.glassProminent)
                         .keyboardShortcut(.defaultAction)
                 case .current:
-                    Button("All Added ✓") {}
-                        .buttonStyle(.glassProminent)
-                        .disabled(true)
+                    Text("All added")
+                        .font(TypeRamp.rowDetail)
+                        .foregroundStyle(.secondary)
                 }
             case .custom:
                 Button("Save") { saveCustomTool() }
@@ -1891,10 +1894,9 @@ struct ToolLibrarySheet: View {
     }
 
     private var installButtonTitle: String {
-        guard let presetSet = selectedSet else { return "Install Tools" }
+        guard let presetSet = selectedSet else { return "Add Tools" }
         let remaining = presetSet.presets.count - installedCount(in: presetSet)
-        guard remaining > 0 else { return "All Installed ✓" }
-        return remaining == 1 ? "Install 1 Tool" : "Install \(remaining) Tools"
+        return remaining == 1 ? "Add 1 Tool" : "Add \(remaining) Tools"
     }
 
     private var selectedSetUpdateCount: Int {

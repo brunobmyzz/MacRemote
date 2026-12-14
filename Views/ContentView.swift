@@ -61,11 +61,6 @@ private struct FullDiskAccessSheet: View {
                     copyToPasteboard(appModel.fullDiskAccessReport.targets.map(\.path).joined(separator: "\n"))
                     appModel.appendLog(level: .info, "Copied all Full Disk Access target paths.")
                 },
-                copyFirstTarget: {
-                    guard let first = appModel.fullDiskAccessReport.targets.first else { return }
-                    copyTargetToPasteboard(first)
-                    appModel.appendLog(level: .info, "Copied Full Disk Access target: \(first.title).")
-                },
                 openConnectionReadiness: {
                     appModel.revealReadinessRow(.fullDiskAccess)
                     appModel.dismissFullDiskAccessPrompt()

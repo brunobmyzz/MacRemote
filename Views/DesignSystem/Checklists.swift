@@ -211,8 +211,8 @@ struct SetupChecklist: View {
         case .expanded:
             Card(title: "Setup") {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-                        SetupChecklistRow(number: index + 1, step: step, isRegressing: false)
+                    ForEach(steps) { step in
+                        SetupChecklistRow(step: step, isRegressing: false)
                     }
                 }
             }
@@ -241,8 +241,8 @@ struct SetupChecklist: View {
             .accessibilityLabel("Setup: all set")
         case let .regression(failingStepID):
             Card(title: "Setup") {
-                if let index = steps.firstIndex(where: { $0.id == failingStepID }) {
-                    SetupChecklistRow(number: index + 1, step: steps[index], isRegressing: true)
+                if let step = steps.first(where: { $0.id == failingStepID }) {
+                    SetupChecklistRow(step: step, isRegressing: true)
                 }
             }
         }
@@ -250,16 +250,11 @@ struct SetupChecklist: View {
 }
 
 private struct SetupChecklistRow: View {
-    let number: Int
     let step: SetupStep
     let isRegressing: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-            Text("\(number)")
-                .font(.caption.weight(.bold))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
             Image(systemName: glyphName)
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(glyphTint)

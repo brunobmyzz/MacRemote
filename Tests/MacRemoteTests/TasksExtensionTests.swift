@@ -474,12 +474,11 @@ private struct TasksHarness {
         coordinator.updateStaticHeaderToken(bearerToken, clientName: "Tasks Probe")
         // A Flexible Command asks first; this app has Always Allow for it.
         let suiteName = "MacRemoteTasksTests.\(UUID().uuidString)"
-        let permissions = ClientToolPermissionStore(userDefaults: UserDefaults(suiteName: suiteName) ?? .standard)
+        let permissions = ClientToolPermissionStore(userDefaults: TestDefaults.suite(suiteName) ?? .standard)
         _ = permissions.replaceAllowedTools(
             tools.filter { $0.id == "test_flexible" },
             clientTrustID: OAuthCoordinator.staticHeaderClientID
         )
-        UserDefaults.standard.removePersistentDomain(forName: suiteName)
 
         let gate = Gate()
         let executor = TasksTestExecutor(gate: gate)

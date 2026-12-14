@@ -65,7 +65,18 @@ struct ApprovalWindowView: View {
             alwaysAllowConsequence: appModel.alwaysAllowConsequence(for: interrupt),
             onCopyDetail: { row in
                 appModel.appendLog(level: .info, "Copied \(row.label) from an approval request.")
-            }
+            },
+            clientName: appModel.appDisplayName(for: interrupt),
+            newAppSetup: newAppSetupBinding(for: interrupt),
+            otherApps: appModel.connectedClients
+        )
+    }
+
+    private func newAppSetupBinding(for interrupt: PendingInterrupt) -> Binding<NewAppSetup>? {
+        guard case .authorization(let request) = interrupt else { return nil }
+        return Binding(
+            get: { appModel.newAppSetup(for: request.id) },
+            set: { appModel.newAppSetups[request.id] = $0 }
         )
     }
 
@@ -153,7 +164,8 @@ struct ApprovalWindowView: View {
             let state = appModel.approvals.first { $0.id == request.id }?.state ?? .expired
             switch state {
             case .approved:
-                return .minted("\(request.clientName) can now connect to this Mac")
+                let name = appModel.appDisplayName(trustID: request.clientTrustID, fallback: request.clientName) ?? request.clientName
+                return .minted("\(name) can now connect to this Mac")
             case .denied:
                 return deniedPhase(requestID: request.id)
             case .expired, .pending:
@@ -163,7 +175,7 @@ struct ApprovalWindowView: View {
             let state = appModel.toolCallApprovals.first { $0.id == request.id }?.state ?? .expired
             switch state {
             case .approved:
-                let name = request.clientName ?? "This app"
+                let name = appModel.appDisplayName(trustID: request.clientTrustID, fallback: request.clientName) ?? "This app"
                 if let clientID = request.clientID,
                    appModel.isToolAlwaysAllowed(toolID: request.toolID, clientID: clientID) {
                     return .minted("\(name) can now run \(request.toolName) without asking")
@@ -191,7 +203,7 @@ struct ApprovalWindowView: View {
         case .authorization(let request):
             parts.append("\(request.clientName) wants to connect to this Mac.")
         case .toolCall(let request):
-            parts.append("\(request.clientName ?? "An app") wants to run \(request.toolName).")
+            parts.append("\(appModel.appDisplayName(for: interrupt) ?? "An app") wants to run \(request.toolName).")
             parts.append("\(ApprovalCard.capabilitySentence(request.capability)).")
         }
         let remaining = max(0, ApprovalCard.endDate(for: interrupt).timeIntervalSinceNow)

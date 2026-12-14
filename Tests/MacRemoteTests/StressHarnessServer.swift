@@ -98,10 +98,9 @@ struct StressHarnessServerTests {
         // for them, the way an owner would grant it. The store is throwaway.
         let suiteName = "MacRemoteStressHarness.\(UUID().uuidString)"
         let permissions = ClientToolPermissionStore(
-            userDefaults: UserDefaults(suiteName: suiteName) ?? .standard
+            userDefaults: TestDefaults.suite(suiteName) ?? .standard
         )
         _ = permissions.replaceAllowedTools(tools, clientTrustID: OAuthCoordinator.staticHeaderClientID)
-        UserDefaults.standard.removePersistentDomain(forName: suiteName)
 
         // MacRemote's own skill is always served. MR_STRESS_BRIDGED_SKILL=1
         // also shares one skill as if a bridged server named "Fake Skills"

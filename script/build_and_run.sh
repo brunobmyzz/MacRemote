@@ -70,10 +70,10 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 cp "$BUILD_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
-# SwiftPM resource bundle for Bundle.module: Shaders/default.metallib, the MCP
-# Apps widget HTML, and Resources/ConnectedAppIcons with its provenance
-# manifest. Package.swift lists Resources/ file by file so only the icons reach
-# the bundle — the app's own icon and favicon art is copied above.
+# SwiftPM resource bundle for Bundle.module: the MCP Apps widget HTML and
+# Resources/ConnectedAppIcons with its provenance manifest. Package.swift lists
+# Resources/ file by file so only the icons reach the bundle — the app's own
+# icon and favicon art is copied above.
 BUILD_RESOURCE_BUNDLE="$(swift build --show-bin-path)/${APP_NAME}_${APP_NAME}.bundle"
 if [[ -d "$BUILD_RESOURCE_BUNDLE" ]]; then
   cp -R "$BUILD_RESOURCE_BUNDLE" "$APP_RESOURCES/"

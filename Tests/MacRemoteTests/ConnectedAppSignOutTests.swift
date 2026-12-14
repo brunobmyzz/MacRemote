@@ -538,6 +538,25 @@ struct ConnectedAppSignOutTests {
         )
         #expect(empty.summary == "Signed out every app — there was nothing left to remove.")
     }
+
+    /// Several apps can send the same name, so Sign Out names the one it
+    /// signed out the way Apps shows it (D96).
+    @Test func signOutNamesTheAppAsAppsShowsIt() async throws {
+        let fixture = try await SignOutFixture(pendingCallsPerApp: 0, firstName: "Claude Code", secondName: "Claude Code")
+        let store = try fixture.makePermissionStore()
+        let named = AppModel.namingClients([fixture.first, fixture.second], access: [:])
+        let second = try #require(named.first { $0.id == fixture.second.id })
+        #expect(second.displayName == "Claude Code 2")
+
+        let result = try #require(ConnectedAppSignOutResult.revoke(
+            client: second,
+            authCoordinator: fixture.authCoordinator,
+            toolCallApprovalCoordinator: fixture.approvalCoordinator,
+            permissionStore: store
+        ))
+        #expect(result.summary.hasPrefix("Signed out Claude Code 2 "))
+        await fixture.cancelRemainingWork()
+    }
 }
 
 // MARK: - Fixture
@@ -684,7 +703,7 @@ private struct AppModelSignOutContext {
 
     init() throws {
         suiteName = "MacRemoteSignOutTests.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suiteName) else {
+        guard let defaults = TestDefaults.suite(suiteName) else {
             throw NSError(domain: "MacRemoteTests", code: 1)
         }
         defaults.removePersistentDomain(forName: suiteName)
@@ -839,7 +858,7 @@ private func makeIsolatedPermissionStore(
     sourceLocation: SourceLocation = #_sourceLocation
 ) throws -> ClientToolPermissionStore {
     let suiteName = "MacRemoteSignOutTests-\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suiteName) else {
+    guard let defaults = TestDefaults.suite(suiteName) else {
         Issue.record("Could not create isolated UserDefaults suite.", sourceLocation: sourceLocation)
         throw NSError(domain: "MacRemoteTests", code: 1)
     }

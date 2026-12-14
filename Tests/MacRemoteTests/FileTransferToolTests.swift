@@ -1238,7 +1238,7 @@ struct FileTransferToolTests {
 
     @Test @MainActor func builtInCatalogToolsStayOutOfUserRegistry() throws {
         let suiteName = "MacRemote.FileTransferRegistration.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let temporaryDirectory = FileManager.default.temporaryDirectory

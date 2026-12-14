@@ -432,7 +432,7 @@ private struct SignInContext {
 
     init() throws {
         suiteName = "MacRemoteSignInTests.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suiteName) else {
+        guard let defaults = TestDefaults.suite(suiteName) else {
             throw NSError(domain: "MacRemoteSignInTests", code: 1)
         }
         defaults.removePersistentDomain(forName: suiteName)

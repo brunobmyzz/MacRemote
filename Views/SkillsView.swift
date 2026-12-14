@@ -123,6 +123,7 @@ struct SkillsView: View {
     @Environment(AppModel.self) private var appModel
 
     @State private var selection: SkillsSelection? = .mySkills
+    @State private var compactSharing = false
     @State private var searchText = ""
     @FocusState private var isSearchFocused: Bool
     @State private var filter: SkillsFilter = .all
@@ -152,7 +153,7 @@ struct SkillsView: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .navigationTitle("Skills")
-        .navigationSubtitle("\(servedCount) shared of \(appModel.knownSkills.count)")
+        .navigationSubtitle("\(servedCount) of \(appModel.knownSkills.count) shared")
         .searchable(text: $searchText, prompt: "Search skills")
         .searchFocused($isSearchFocused)
         .toolbar {
@@ -294,6 +295,9 @@ struct SkillsView: View {
                 }
             }
             .accessibilityLabel("Skills")
+            .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: {
+                compactSharing = $0
+            }
         }
     }
 
@@ -311,7 +315,7 @@ struct SkillsView: View {
             }
         } icon: {
             Image(systemName: appModel.mySkillsFolder == nil ? "folder.badge.plus" : "folder")
-                .foregroundStyle(.indigo)
+                .foregroundStyle(.secondary)
         }
         .badge(appModel.mySkills.count)
         .tag(SkillsSelection.mySkills)
@@ -328,9 +332,10 @@ struct SkillsView: View {
             skill: skill,
             state: appModel.skillState(skill),
             error: rowErrors[skill.id],
-            shareBinding: shareBinding(for: skill),
+            onShare: shareAction(for: skill),
             showsOrigin: showsOrigin,
-            isEdited: appModel.hasUnsavedEdits(skill)
+            isEdited: appModel.hasUnsavedEdits(skill),
+            compactSharing: compactSharing
         )
         .tag(SkillsSelection.skill(skill.id))
     }
@@ -390,11 +395,10 @@ struct SkillsView: View {
         appModel.knownSkills.count { source.includes($0.origin) && filter.includes(appModel.skillState($0)) }
     }
 
-    private func shareBinding(for skill: Skill) -> Binding<Bool> {
-        Binding(
-            get: { appModel.isSkillShared(skill) },
-            set: { shared in rowErrors[skill.id] = appModel.setSkillShared(skill, isShared: shared) }
-        )
+    private func shareAction(for skill: Skill) -> (SharingAudience) -> Void {
+        { choice in
+            rowErrors[skill.id] = appModel.setSkillShared(skill, isShared: choice != .off, audience: choice)
+        }
     }
 
     // MARK: Detail
@@ -406,14 +410,14 @@ struct SkillsView: View {
                 SkillEditor(
                     skill: skill,
                     editor: editor,
-                    shareBinding: shareBinding(for: skill),
+                    onShare: shareAction(for: skill),
                     onRename: { skillPendingRename = skill },
                     onTrash: { skillPendingTrash = skill },
                     onSaved: { selection = .skill($0.id) }
                 )
                 .id(skill.id)
             } else {
-                SkillReader(skill: skill, shareBinding: shareBinding(for: skill))
+                SkillReader(skill: skill, onShare: shareAction(for: skill))
                     .id(skill.id)
             }
         } else if !showsMySkills {
@@ -453,7 +457,6 @@ private struct MySkillsOverview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     header(folder)
-                    trustNote
                     if appModel.mySkills.isEmpty {
                         EmptyState(
                             "No skills yet.",
@@ -468,6 +471,7 @@ private struct MySkillsOverview: View {
                             skillCard(skill)
                         }
                     }
+                    trustNote
                 }
                 .padding(.bottom, Space.s5)
             }
@@ -480,7 +484,7 @@ private struct MySkillsOverview: View {
         let skills = appModel.mySkills
         return ToolsPageHeader(
             systemImage: "folder",
-            tint: .indigo,
+            tint: .secondary,
             title: "My Skills",
             subtitle: "\(skills.count { appModel.skillState($0) == .served }) of \(counted(skills.count, "skill")) shared"
         ) {
@@ -491,7 +495,7 @@ private struct MySkillsOverview: View {
             }
             .foregroundStyle(.secondary)
         } actions: {
-            Button("New Skill…", systemImage: "plus", action: onNewSkill)
+            // New Skill… lives in the toolbar, once.
             Menu {
                 Button("Change Folder…", action: onChooseFolder)
                 Button("Reveal in Finder") { appModel.revealMySkillsFolder() }
@@ -508,19 +512,13 @@ private struct MySkillsOverview: View {
         }
     }
 
-    /// What it means that the folder is trusted.
+    /// What it means that the folder is trusted, as the page's footer.
     private var trustNote: some View {
-        Card {
-            Label {
-                Text("MacRemote watches this folder. When a skill changes here, in MacRemote or in any editor, apps get the new text the next time they read it, without asking you again. A skill you create in MacRemote starts shared; one that shows up any other way starts Not Shared.")
-                    .font(TypeRamp.rowDetail)
-                    .fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: "eye")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, Space.s5)
+        Text("MacRemote watches this folder. When a skill changes here, in MacRemote or in any editor, apps get the new text the next time they read it, without asking you again. A skill you create in MacRemote starts shared; one that shows up any other way starts Not Shared.")
+            .font(TypeRamp.truthNote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, Space.s5)
     }
 
     private func skillCard(_ skill: Skill) -> some View {

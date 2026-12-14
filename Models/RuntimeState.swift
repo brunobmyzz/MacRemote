@@ -316,7 +316,12 @@ enum ConnectedAppSessionState: String, Hashable, Sendable {
 struct ConnectedClient: Identifiable, Hashable, Sendable {
     let id: String
     let trustID: String
+    /// The name the app sent. It picks the app's icon and stays in Details.
     let name: String
+    /// What MacRemote calls the app (SPEC D96): the owner's nickname, or the
+    /// sent name, numbered when several connected apps sent the same one.
+    /// AppModel fills it in; it starts as `name`.
+    var displayName: String
     let redirectURIs: [String]
     let issuer: String?
     let resource: String?
@@ -346,6 +351,7 @@ struct ConnectedClient: Identifiable, Hashable, Sendable {
         self.id = id
         self.trustID = trustID
         self.name = name
+        self.displayName = name
         self.redirectURIs = redirectURIs
         self.issuer = issuer
         self.resource = resource
@@ -735,9 +741,12 @@ struct AppToolPolicySummary: Equatable, Sendable {
     /// Shared tools that really do stop for approval on every run: the risky
     /// ones holding no grant, plus every one that refuses a grant.
     let asksEveryTimeCount: Int
+    /// Shared tools that ask first, the ones refusing a grant included.
+    let asksFirstSharedCount: Int
 
     init(sharedTools: [ToolDefinition], allowedToolIDs: Set<String>) {
         sharedCount = sharedTools.count
+        asksFirstSharedCount = sharedTools.count(where: \.asksBeforeRunning)
         allowedSharedCount = sharedTools.count {
             !$0.asksBeforeRunning || (!$0.refusesAlwaysAllow && allowedToolIDs.contains($0.id))
         }
@@ -771,18 +780,6 @@ struct AppToolPolicySummary: Equatable, Sendable {
     /// this is also true when every shared tool refuses and none is allowed.
     var allSharedToolsAllowed: Bool {
         sharedCount > 0 && allowedSharedCount + refusingSharedCount == sharedCount
-    }
-
-    /// The state that stands in for Allow All once it has nothing left to
-    /// do. It says a tool is allowed only when one is.
-    var allowedStateText: String {
-        guard allowedSharedCount > 0 else {
-            return sharedCount == 1 ? "The 1 shared tool always asks" : "All \(sharedCount) shared tools always ask"
-        }
-        guard refusingSharedCount == 0 else {
-            return "Allowed, except \(refusingSharedCount) that always \(refusingSharedCount == 1 ? "asks" : "ask")"
-        }
-        return sharedCount == 1 ? "The 1 shared tool is already allowed" : "All \(sharedCount) shared tools already allowed"
     }
 
     /// Chips may use "9/12" (GUIDELINES §4.1.11). The tail only appears while

@@ -193,7 +193,6 @@ done
   || fail "the MIT license notice is missing from Contents/Resources/LICENSE"
 
 for module_resource in \
-  default.metallib \
   MacRemoteWidget.html \
   Skills/macremote/SKILL.md \
   ConnectedAppIcons/MANIFEST.json \

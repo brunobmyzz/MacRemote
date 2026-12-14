@@ -1049,7 +1049,7 @@ struct AppModelToolUpdateTests {
     @MainActor
     @Test func categoryRevokeWritesTheGrantStoreOnce() throws {
         let suiteName = "MacRemoteToolUpdateTests.\(UUID().uuidString)"
-        let defaults = try #require(GrantWriteCountingDefaults(suiteName: suiteName))
+        let defaults = try #require(GrantWriteCountingDefaults(suiteName: TestDefaults.path(suiteName)))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let storeURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1435,7 +1435,7 @@ private func makeHTTPBridgeTool(
 
 private func makeIsolatedToolUpdateDefaults() throws -> UserDefaults {
     let suiteName = "MacRemoteToolUpdateTests.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suiteName) else {
+    guard let defaults = TestDefaults.suite(suiteName) else {
         throw NSError(domain: "MacRemoteToolUpdateTests", code: 1)
     }
     defaults.removePersistentDomain(forName: suiteName)

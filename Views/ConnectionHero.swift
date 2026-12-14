@@ -16,7 +16,7 @@ enum ConnectionHeroState: Equatable {
     case local(localURL: String, canGoPublic: Bool, onTailnet: Bool = false)
     /// Tunnel starting — "Waiting for Cloudflare…".
     case publicPending
-    /// Public link live. `captions` = provider/mode line + forwards-only line (TU-2).
+    /// Public link live. `captions` = one address-kind line (Instant Link or Your Domain).
     case publicRunning(url: String, captions: [String])
     /// Server running · link stopped. `message` is the raw tunnel failure.
     case partialFailure(message: String)
@@ -46,10 +46,6 @@ struct ConnectionHero: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isConfirmingCopy = false
     @State private var copyResetTask: Task<Void, Never>?
-    @State private var statusFrame: CGRect = .zero
-    @State private var urlFrame: CGRect = .zero
-
-    private nonisolated static let heroSpace = "hero.glassGroup"
 
     var body: some View {
         VStack(spacing: isCompact ? Space.s3 : Space.s4) {
@@ -62,36 +58,12 @@ struct ConnectionHero: View {
                 // rather than a pinched taper.
                 VStack(spacing: isCompact ? Space.s1 : Space.s2) {
                     statusCapsule
-                        .onGeometryChange(for: CGRect.self) { proxy in
-                            proxy.frame(in: .named(Self.heroSpace))
-                        } action: { statusFrame = $0 }
                     if let urlText {
                         urlPill(urlText)
-                            .onGeometryChange(for: CGRect.self) { proxy in
-                                proxy.frame(in: .named(Self.heroSpace))
-                            } action: { urlFrame = $0 }
                     }
                     captionLines
                 }
             }
-            .overlay {
-                // "Aurora Exchange" — one liquid light field over the whole
-                // glass group, masked in-shader to the union silhouette
-                // (GUIDELINES §3: a color layer, never a second glass
-                // surface). Rendering under the glass looked right on paper,
-                // but the frosted material crushed the field to invisibility;
-                // above the glass, the shader tempers its hot light in the
-                // URL text band instead.
-                if showsConduit {
-                    AuroraExchangeUnderlay(
-                        tint: StatusRole.ready.tint,
-                        statusFrame: statusFrame,
-                        urlFrame: urlFrame
-                    )
-                    .transition(.opacity)
-                }
-            }
-            .coordinateSpace(name: Self.heroSpace)
             // Reduce Motion: no morph animation — states swap in place (crossfade-class).
             .animation(reduceMotion ? nil : .smooth(duration: 0.5), value: state)
 
@@ -306,14 +278,6 @@ struct ConnectionHero: View {
 
     private var showsCopy: Bool {
         if case .publicRunning = state { return true }
-        return false
-    }
-
-    /// The conduit is decoration for the full hero only. The compact hero
-    /// (onboarding S4/S5) skips it: its two lanes sit ~9 pt apart and would
-    /// smear into shimmer at that size.
-    private var showsConduit: Bool {
-        if case .publicRunning = state { return !isCompact }
         return false
     }
 

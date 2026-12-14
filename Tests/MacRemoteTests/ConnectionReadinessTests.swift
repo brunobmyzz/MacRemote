@@ -99,6 +99,20 @@ struct ConnectionReadinessTests {
         #expect(model.fullDiskAccessPrompt == nil)
     }
 
+    @Test func privacySettingsLinkNamesOnlyTheServiceItOpens() {
+        let reminders = PrivacySettingsLink([.reminders])
+        #expect(reminders.title == "Open Reminders Privacy")
+        #expect(reminders.anchor == "Privacy_Reminders")
+
+        let calendars = PrivacySettingsLink([.calendars])
+        #expect(calendars.title == "Open Calendars Privacy")
+        #expect(calendars.anchor == "Privacy_Calendars")
+
+        // Several services, or none, open Privacy & Security itself.
+        #expect(PrivacySettingsLink([.reminders, .calendars]).title == "Open Privacy Settings")
+        #expect(PrivacySettingsLink([]).anchor == "Privacy")
+    }
+
     @Test func toolExposureSummaryUsesAskFirstCopy() {
         let tools = [
             ToolDefinition(
@@ -175,7 +189,7 @@ private func makeIsolatedDefaults(
     sourceLocation: SourceLocation = #_sourceLocation
 ) throws -> UserDefaults {
     let suiteName = "MacRemoteTests.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suiteName) else {
+    guard let defaults = TestDefaults.suite(suiteName) else {
         Issue.record("Could not create isolated UserDefaults suite.", sourceLocation: sourceLocation)
         throw NSError(domain: "MacRemoteTests", code: 1)
     }

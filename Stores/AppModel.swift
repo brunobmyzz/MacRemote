@@ -23,7 +23,7 @@ final class AppModel {
     /// refreshes the snapshot against every tool. Any change to `tools`
     /// clears it, so a changed contract always gets a fresh fingerprint.
     @ObservationIgnored private var securityFingerprintCache: [String: String]?
-    private var securityFingerprints: [String: String] {
+    var securityFingerprints: [String: String] {
         if let securityFingerprintCache { return securityFingerprintCache }
         let fingerprints = ClientToolPermissionStore.grantableFingerprintsByToolID(allTools)
         securityFingerprintCache = fingerprints
@@ -53,6 +53,13 @@ final class AppModel {
     /// `Models/ClientSuppliedIcon.swift`. Nothing reads this to decide anything.
     var clientSuppliedIcons: [String: ClientSuppliedIconSet] = [:]
     var clientToolPermissionSnapshot: [String: Set<String>] = [:]
+    /// Each app's nickname and the tools and skills it sees (SPEC D96), by
+    /// trust ID. An app with no entry sees everything shared.
+    var accessForNewApps = AppAccess.everything
+    var appAccessSnapshot: [String: AppAccess] = [:]
+    /// The name and starting access the owner picked for an app that is
+    /// asking to connect, by request ID, applied when they approve it.
+    var newAppSetups: [UUID: NewAppSetup] = [:]
     var serverStatus: ServerStatus = .stopped
     var tunnelStatus: TunnelStatus = .stopped
     /// Sharing on the tailnet (SPEC D93): what is true now. The switch is
@@ -274,6 +281,13 @@ final class AppModel {
             userDefaults.set(goPublicAtLaunchHostname, forKey: Self.goPublicAtLaunchHostnameKey)
         }
     }
+    /// D100 — start the local server each time MacRemote opens. Tailnet
+    /// sharing follows the server, so its address comes back with it.
+    private(set) var startServerAtLaunch: Bool {
+        didSet {
+            userDefaults.set(startServerAtLaunch, forKey: Self.startServerAtLaunchKey)
+        }
+    }
     /// D76 — MacRemote's login item as macOS reports it. The owner can change
     /// it in System Settings, so Settings re-reads it instead of trusting a
     /// saved copy.
@@ -345,6 +359,7 @@ final class AppModel {
     private static let tailnetSharingEnabledKey = "MacRemote.tailnet.enabled"
     private static let setupChecklistEnabledKey = "MacRemote.setupChecklistEnabled"
     private static let goPublicAtLaunchHostnameKey = "MacRemote.goPublicAtLaunch.hostname"
+    private static let startServerAtLaunchKey = "MacRemote.startServerAtLaunch"
     private static let notificationPromptOfferedKey = "MacRemote.notificationPromptOffered"
     private static let hasResolvedFirstApprovalKey = "MacRemote.hasResolvedFirstApproval"
 
@@ -370,7 +385,8 @@ final class AppModel {
     private let oauthGrantStore: OAuthGrantStore
     private let oauthClientCredentialStore: OAuthClientCredentialStore
     private let connectorHeaderTokenStore: OAuthClientCredentialStore
-    private let clientToolPermissionStore: ClientToolPermissionStore
+    let clientToolPermissionStore: ClientToolPermissionStore
+    @ObservationIgnored let appAccessStore: AppAccessStore
     /// Persisted per-decision authorization records (unified log + ring
     /// buffer) so "why did this call prompt?" survives a relaunch.
     let approvalDecisionLog: ApprovalDecisionLog
@@ -479,6 +495,9 @@ final class AppModel {
             service: "com.macstories.MacRemote.connectorHeaderToken"
         )
         self.clientToolPermissionStore = ClientToolPermissionStore(userDefaults: userDefaults)
+        self.appAccessStore = AppAccessStore(userDefaults: userDefaults)
+        self.appAccessSnapshot = appAccessStore.snapshot()
+        self.accessForNewApps = appAccessStore.initialAccess
         self.approvalDecisionLog = ApprovalDecisionLog(
             fileURL: toolStore.fileURL
                 .deletingLastPathComponent()
@@ -511,6 +530,7 @@ final class AppModel {
         self.warnBeforeQuitWhileSharing = Self.loadBool(Self.warnBeforeQuitWhileSharingKey, from: userDefaults, defaultValue: true)
         self.isSetupChecklistEnabled = Self.loadBool(Self.setupChecklistEnabledKey, from: userDefaults, defaultValue: true)
         self.goPublicAtLaunchHostname = userDefaults.string(forKey: Self.goPublicAtLaunchHostnameKey)
+        self.startServerAtLaunch = userDefaults.bool(forKey: Self.startServerAtLaunchKey)
         // Non-interactive: a Keychain prompt here (e.g. after a re-signed rebuild)
         // would block the app before its first window. Locked entries surface in
         // Settings › Security with a user-initiated Unlock instead.
@@ -683,6 +703,16 @@ final class AppModel {
                     self.skillSharing = pruned
                     pruned.save(to: userDefaults)
                 }
+                // Each app forgets it too, so a skill made again under that
+                // name is new to every app (SPEC D96).
+                let isGone = { (id: String) in id.hasPrefix(Skill.mySkillsIDPrefix) && isStale(id) }
+                if appAccessStore.initialAccess.skillExceptions.contains(where: isGone)
+                    || appAccessSnapshot.values.contains(where: { $0.skillExceptions.contains(where: isGone) }) {
+                    self.appAccessSnapshot = appAccessStore.updateAudience(including: []) { _, access in
+                        access.skillExceptions = access.skillExceptions.filter { !isGone($0) }
+                    }
+                    self.accessForNewApps = appAccessStore.initialAccess
+                }
             }
         }
         let exposedAtLaunch = Self.exposedTools(from: loadedTools, builtInCatalogTools: catalogTools, disabledToolIDs: disabledToolIDs)
@@ -705,8 +735,10 @@ final class AppModel {
             mySkills: {
                 skillDefaults.string(forKey: folderKey).map { MySkillsFolder(root: $0, homeDirectory: skillHome) }
             },
+            // What the app behind the current request gets (SPEC D96).
             servedCatalog: {
                 skillRegistry.servedCatalog(sharing: SkillSharingPreferences(userDefaults: skillDefaults))
+                    .visible(to: AppAccessContext.current)
             },
             didChange: { [weak self] change in
                 await self?.applySkillToolChange(change)
@@ -833,7 +865,10 @@ final class AppModel {
         // Only the app passes this. A window may never open at login, so the
         // launch work cannot wait for one.
         if runsLaunchActions {
-            Task { await goPublicAtLaunchIfEnabled() }
+            Task {
+                await startServerAtLaunchIfEnabled()
+                await goPublicAtLaunchIfEnabled()
+            }
         }
     }
 
@@ -966,6 +1001,7 @@ final class AppModel {
             // UserDefaults is documented thread-safe; the server only reads it.
             nonisolated(unsafe) let userDefaults = userDefaults
             let skillRegistry = skillRegistry
+            let appAccessStore = appAccessStore
             let server = LocalMCPServer(
                 instanceID: instanceID,
                 toolProvider: {
@@ -989,6 +1025,9 @@ final class AppModel {
                 },
                 skillCatalog: {
                     skillRegistry.servedCatalog(sharing: SkillSharingPreferences(userDefaults: userDefaults))
+                },
+                appAccess: { trustID in
+                    appAccessStore.access(for: trustID)
                 },
                 authCoordinator: authCoordinator,
                 toolCallApprovalCoordinator: toolCallApprovalCoordinator,
@@ -1058,6 +1097,7 @@ final class AppModel {
         _ = authCoordinator.revokeAllGrants()
         installApprovalCoordinators()
         clientToolPermissionSnapshot = clientToolPermissionStore.clear().snapshot
+        appAccessSnapshot = appAccessStore.clear()
         // §2.4: no navigation jump — Settings › Security confirms in place.
         instanceRotationConfirmation = "New private address created"
         appendLog(
@@ -1079,6 +1119,7 @@ final class AppModel {
         setConnectedClients([])
         let cleared = clientToolPermissionStore.clear()
         clientToolPermissionSnapshot = cleared.snapshot
+        appAccessSnapshot = appAccessStore.clear()
         updateDockBadge()
 
         let result = ConnectedAppSignOutResult(
@@ -1199,6 +1240,7 @@ final class AppModel {
         if let connectedClient {
             removedRules = clientToolPermissionStore.removeClientTrustID(connectedClient.trustID).removedRules
             clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
+            appAccessSnapshot = appAccessStore.remove(connectedClient.trustID)
         }
         updateDockBadge()
         appendLog(
@@ -1229,6 +1271,8 @@ final class AppModel {
         notifiedAuthorizationRequestIDs.formIntersection(Set(approvals.map(\.id)))
         toolCallApprovals = toolCallApprovalCoordinator?.approvalSnapshot() ?? toolCallApprovals
         notifiedToolCallRequestIDs.formIntersection(Set(toolCallApprovals.map(\.id)))
+        // A signed-out app that signs in again is a new app (SPEC D96).
+        appAccessSnapshot = appAccessStore.remove(client.trustID)
         setConnectedClients(authCoordinator.connectedClientSnapshot())
         clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
         updateDockBadge()
@@ -1352,6 +1396,7 @@ final class AppModel {
                 clientID: identity.clientID
             ) ?? 0
             let removedRules = clientToolPermissionStore.removeClientTrustID(identity.trustID).removedRules
+            appAccessSnapshot = appAccessStore.remove(identity.trustID)
             guard let summary, listedClientIDs.contains(identity.clientID) else { continue }
             signedOut += 1
             removed.registrations += summary.clients
@@ -1470,17 +1515,12 @@ final class AppModel {
         builtInCatalogTools.first { $0.id == id } ?? tools.first { $0.id == id }
     }
 
-    /// Shares or stops sharing one tool. Returns why it can't change, or nil.
-    func setToolEnabled(id: String, enabled: Bool) -> String? {
-        setToolsEnabled(ids: [id], enabled: enabled)[id]
-    }
-
     /// Shares or stops sharing several tools in one pass (issue #14): one
     /// save, one update of the running server, and one Activity line, however
     /// many tools change. A tool that can't be shared stays as it was and
     /// returns its reason, keyed by id, for its row; the others still change.
     @discardableResult
-    func setToolsEnabled(ids: [String], enabled: Bool) -> [String: String] {
+    func setToolsEnabled(ids: [String], enabled: Bool, audience: SharingAudience? = nil) -> [String: String] {
         var errors: [String: String] = [:]
         var refusals: [String] = []
         var changed: [ToolDefinition] = []
@@ -1497,6 +1537,11 @@ final class AppModel {
                 continue
             }
             changed.append(tool)
+        }
+        // Establish access before publishing any newly enabled tools.
+        if let audience {
+            let eligible = seen.compactMap { errors[$0] == nil ? tool(id: $0) : nil }
+            if !eligible.isEmpty { applyAudience(audience, to: eligible) }
         }
         guard !changed.isEmpty else {
             if refusals.count == 1 {
@@ -1526,10 +1571,12 @@ final class AppModel {
         if serverStatus.isRunning {
             message += "; connected apps can refresh their tool list"
         }
-        appendLog(level: enabled && refusals.isEmpty ? .info : .warning, message + ".")
+        if audience == nil || !enabled || !refusals.isEmpty {
+            appendLog(level: enabled && refusals.isEmpty ? .info : .warning, message + ".")
+        }
         let provenanceIDs = enabled ? changed.filter { $0.provenance != nil }.map(\.id) : []
         if !provenanceIDs.isEmpty {
-            // R16 revalidation point: the Share toggle turning on. An identity
+            // R16 revalidation point: the first time a tool is shared. An identity
             // change flips the tool back to Not Shared.
             Task {
                 for id in provenanceIDs {
@@ -1902,6 +1949,7 @@ final class AppModel {
 
             var adoptedOldToolIDs = Set<String>()
             var adoptedGrantToolIDs = Set<String>()
+            var adoptedIDPairs: [(old: String, new: String)] = []
             for adoption in scanAdoptions {
                 let oldID = adoption.scannedTool.id
                 let newID = adoption.preset.toolID
@@ -1942,6 +1990,7 @@ final class AppModel {
                 }
 
                 adoptedOldToolIDs.insert(oldID)
+                adoptedIDPairs.append((oldID, newID))
                 // Clear both identities. The stable ID may have a stale grant
                 // from an older deleted installation, and adoption must never
                 // inherit either authorization generation.
@@ -1956,6 +2005,10 @@ final class AppModel {
 
             try persistUserDefinedTools()
             persistToolExposureState()
+            for pair in adoptedIDPairs {
+                carryAppAccess(toolID: pair.old, to: pair.new)
+            }
+            forgetAppAccess(toolIDs: retiredIDs)
             for removedGrantToolID in retiredIDs.union(adoptedGrantToolIDs) {
                 _ = clientToolPermissionStore.removeToolIDFromAllClients(removedGrantToolID)
             }
@@ -3253,6 +3306,7 @@ final class AppModel {
             for id in removedIDs {
                 _ = clientToolPermissionStore.removeToolIDFromAllClients(id)
             }
+            forgetAppAccess(toolIDs: removedIDs)
             clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
             syncRunningToolSurface()
             appendLog(
@@ -3679,6 +3733,7 @@ final class AppModel {
             try persistUserDefinedTools()
             persistToolExposureState()
             _ = clientToolPermissionStore.removeToolIDsFromAllClients(removedIDs)
+            forgetAppAccess(toolIDs: removedIDs)
             clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
             syncRunningToolSurface()
             if removedIDs.count == 1 {
@@ -3770,13 +3825,19 @@ final class AppModel {
     }
 
     func approveAuthorizationRequest(_ id: UUID) {
+        let request = approvals.first { $0.id == id }
+        let setup = newAppSetups.removeValue(forKey: id)
         if localServer?.approveAuthorizationRequest(id: id) == true {
+            if let request, let setup {
+                applyNewAppSetup(setup, trustID: request.clientTrustID)
+            }
             appendLog(level: .info, "Connection request approved on this Mac.")
             noteApprovalResolved()
         }
     }
 
     func denyAuthorizationRequest(_ id: UUID) {
+        newAppSetups[id] = nil
         if localServer?.denyAuthorizationRequest(id: id) == true {
             appendLog(level: .warning, "Connection request denied on this Mac.")
             noteApprovalResolved()
@@ -3819,7 +3880,7 @@ final class AppModel {
             clientID: clientID,
             clientTrustID: clientTrustID
         )
-        appendLog(level: .info, "\(request.clientName ?? "This app") can now run \(request.toolName) without asking.")
+        appendLog(level: .info, "\(appDisplayName(trustID: request.clientTrustID, fallback: request.clientName) ?? "This app") can now run \(request.toolName) without asking.")
         noteApprovalResolved()
     }
 
@@ -3881,13 +3942,19 @@ final class AppModel {
     }
 
     /// The counts an app card shows, computed over the tools that app can
-    /// actually see. Shared tools only — a Not Shared tool is not part of any
-    /// promise the card makes.
+    /// actually see: shared and not hidden from it (SPEC D96). A tool it
+    /// doesn't get is not part of any promise the card makes.
     func toolPolicySummary(for clientID: String) -> AppToolPolicySummary {
         AppToolPolicySummary(
-            sharedTools: allTools.filter(isToolExposed),
+            sharedTools: toolsSeen(byClientID: clientID),
             allowedToolIDs: alwaysAllowedToolIDs(for: clientID)
         )
+    }
+
+    /// The shared tools an app gets.
+    func toolsSeen(byClientID clientID: String) -> [ToolDefinition] {
+        let access = clientTrustID(for: clientID).flatMap { appAccessSnapshot[$0] } ?? accessForNewApps
+        return allTools.filter { isToolExposed($0) && access.seesTool($0.id) }
     }
 
     /// The stronger consent line for a waiting request, or `nil` when the
@@ -3928,7 +3995,7 @@ final class AppModel {
             tools: tools
         )
         clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
-        let clientName = connectedClients.first { $0.id == clientID }?.name ?? "client"
+        let clientName = connectedClients.first { $0.id == clientID }?.displayName ?? "client"
         for tool in tools {
             guard isAllowed else {
                 appendLog(level: .warning, "Removed always allow for \(tool.name) for \(clientName).")
@@ -3991,14 +4058,15 @@ final class AppModel {
 
     func allowAllCurrentTools(for clientID: String) {
         guard let trustID = clientTrustID(for: clientID) else { return }
-        // Shared tools only, as the confirmation says. Granting the Not Shared
-        // ones too would let a tool run unasked the moment it is shared later.
+        // The tools this app gets, as the confirmation says. Granting Not
+        // Shared or hidden ones too would let a tool run unasked the moment
+        // it is shared or shown later.
         _ = clientToolPermissionStore.replaceAllowedTools(
-            allTools.filter(isToolExposed),
+            toolsSeen(byClientID: clientID),
             clientTrustID: trustID
         )
         clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
-        let clientName = connectedClients.first { $0.id == clientID }?.name ?? "client"
+        let clientName = connectedClients.first { $0.id == clientID }?.displayName ?? "client"
         appendLog(level: .warning, "Always allow all current tools for \(clientName).")
     }
 
@@ -4006,7 +4074,7 @@ final class AppModel {
         guard let trustID = clientTrustID(for: clientID) else { return }
         _ = clientToolPermissionStore.removeClientTrustID(trustID)
         clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
-        let clientName = connectedClients.first { $0.id == clientID }?.name ?? "client"
+        let clientName = connectedClients.first { $0.id == clientID }?.displayName ?? "client"
         appendLog(level: .warning, "Cleared always-allow tools for \(clientName).")
     }
 
@@ -4014,8 +4082,8 @@ final class AppModel {
         connectedClients.first { $0.id == clientID }?.trustID
     }
 
-    private func setConnectedClients(_ clients: [ConnectedClient]) {
-        connectedClients = clients
+    func setConnectedClients(_ clients: [ConnectedClient]) {
+        connectedClients = Self.namingClients(clients, access: appAccessSnapshot)
         clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
         // Signing an app out must take its picture with it. Pruning here rather
         // than in each sign-out path means every route that changes the app list
@@ -4534,11 +4602,20 @@ final class AppModel {
     /// rules already stored for this app are named, because they apply from
     /// its first call: an app that signs in again gets them back.
     func signInConsequence(for request: ApprovalRequest) -> String {
-        let summary = toolExposureSummary
-        let askingToolIDs = Set(exposedTools.filter(\.asksBeforeRunning).map(\.id))
+        // Counted over what the app will see with the Can See choice on the
+        // card (SPEC D96), so the sentence never promises more than that.
+        let access = prospectiveAccess(for: request)
+        let seenTools = exposedTools.filter { access.seesTool($0.id) }
+        let summary = ToolExposureSummary(tools: seenTools)
+        let nickname = newAppSetups[request.id]?.nickname.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = nickname.isEmpty ? request.clientName : nickname
+        guard !seenTools.isEmpty else {
+            return "If you approve, \(name) can connect but gets no tools until you share some with it on each tool's page."
+        }
+        let askingToolIDs = Set(seenTools.filter(\.asksBeforeRunning).map(\.id))
         let alreadyAllowed = clientToolPermissionSnapshot[request.clientTrustID]?
             .intersection(askingToolIDs).count ?? 0
-        var text = "If you approve, \(request.clientName) can run your \(counted(summary.readOnly, "read-only tool")) without asking."
+        var text = "If you approve, \(name) can run \(seenTools.count == exposedTools.count ? "your" : "the") \(counted(summary.readOnly, "read-only tool")) \(seenTools.count == exposedTools.count ? "" : "shared with it ")without asking."
         if fileTransferReachesWholeMac {
             // The one setting that changes what "read-only" can reach, said
             // at the moment the owner decides whom to trust.
@@ -4805,6 +4882,12 @@ final class AppModel {
         pendingToolsCommand = .scanCommandLineTools
     }
 
+    /// Connection's "read-only" count opens Tools filtered to read-only tools.
+    func requestReadOnlyTools() {
+        selection = .tools
+        pendingToolsCommand = .showReadOnly
+    }
+
     func clearPendingToolsCommand() {
         pendingToolsCommand = nil
     }
@@ -4882,6 +4965,38 @@ final class AppModel {
         guard let candidate = goPublicAtLaunchCandidateHostname, candidate == hostname else { return }
         goPublicAtLaunchHostname = hostname
         appendLog(level: .warning, "Go Public at Launch is on: MacRemote makes \(hostname) public each time it opens, without asking.")
+    }
+
+    func setStartServerAtLaunch(_ on: Bool) {
+        guard on != startServerAtLaunch else { return }
+        startServerAtLaunch = on
+        appendLog(level: .info, on
+            ? "Start Server at Launch is on: MacRemote starts its local server each time it opens."
+            : "Start Server at Launch is off.")
+    }
+
+    /// Runs once per launch, before Go Public at Launch. With the setting on
+    /// and Welcome finished, it starts the local server; tailnet sharing, when
+    /// on, follows and keeps retrying until Tailscale is up. A server that
+    /// can't start is reported in Activity and a notification, because nobody
+    /// may be at the Mac to see it.
+    func startServerAtLaunchIfEnabled() async {
+        guard startServerAtLaunch, hasCompletedWelcome else { return }
+        switch serverStatus {
+        case .running, .starting: return
+        case .stopped, .failed: break
+        }
+        // Read now, so the notice below is not dropped.
+        await updateNotificationPermissionStatus()
+        appendLog(level: .info, "Start Server at Launch is on, so MacRemote is starting the local server.")
+        _ = await ensureLocalServerRunning()
+        if case .failed(let message) = serverStatus {
+            appendLog(level: .warning, "Start Server at Launch didn't run. \(message)")
+            postStatusNotification(
+                title: "MacRemote didn't start its server",
+                body: "\(message) Open MacRemote to check."
+            )
+        }
     }
 
     func turnOffGoPublicAtLaunch() {
@@ -5487,7 +5602,7 @@ final class AppModel {
 
         for request in newPendingRequests {
             notifiedToolCallRequestIDs.insert(request.id)
-            let appName = request.clientName ?? "An app"
+            let appName = appDisplayName(trustID: request.clientTrustID, fallback: request.clientName) ?? "An app"
             postApprovalNotification(
                 kind: "toolCall",
                 requestID: request.id,
@@ -5692,6 +5807,12 @@ final class AppModel {
             for toolID in removedIDs {
                 _ = clientToolPermissionStore.removeToolIDFromAllClients(toolID)
             }
+            // A moved tool keeps the apps it was shared with, as it keeps
+            // its Shared choice; then the ids that left forget theirs.
+            for (newID, oldID) in movingIDs.sorted(by: { $0.key < $1.key }) {
+                carryAppAccess(toolID: oldID, to: newID)
+            }
+            forgetAppAccess(toolIDs: removedIDs)
             clientToolPermissionSnapshot = clientToolPermissionStore.snapshot(matching: securityFingerprints)
             syncRunningToolSurface(announce: intent != .automatic)
             if intent != .automatic, !relaxedToolNames.isEmpty {
@@ -6437,6 +6558,7 @@ enum ToolsCommand: String, Sendable {
     case newTool
     case addFromLibrary
     case scanCommandLineTools
+    case showReadOnly
 }
 
 enum NotificationPermissionStatus: Equatable, Sendable {
@@ -6556,7 +6678,7 @@ extension ConnectedAppSignOutResult {
         let removedRules = permissionStore.removeClientTrustID(client.trustID).removedRules
 
         return ConnectedAppSignOutResult(
-            appName: client.name,
+            appName: client.displayName,
             registrations: summary.clients,
             authorizations: summary.authorizations,
             accessTokens: summary.accessTokens,

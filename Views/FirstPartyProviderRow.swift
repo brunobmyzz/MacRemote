@@ -5,7 +5,8 @@ import SwiftUI
 /// and the Tools page's Federico Viticci source all draw this same row
 /// (SPEC D86), so the button waits and the import error shows the same way
 /// on each: the button is off while any first-party import runs or waits,
-/// and the provider's last failed Add or Update shows under the row.
+/// and the provider's last failed Add or Update shows under the row. Where
+/// its tools come from is said once, by `provenanceNote` under the list.
 struct FirstPartyProviderRow: View {
     @Environment(AppModel.self) private var appModel
 
@@ -20,7 +21,7 @@ struct FirstPartyProviderRow: View {
         VStack(alignment: .leading, spacing: Space.s1) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                 Image(systemName: provider.category.iconSystemImage)
-                    .foregroundStyle(provider.category.iconTint)
+                    .foregroundStyle(.secondary)
                     .frame(width: 20)
                     .accessibilityHidden(true)
 
@@ -31,17 +32,13 @@ struct FirstPartyProviderRow: View {
                         Text("MCP server")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if !imported.isEmpty {
-                            Text("Added ✓")
-                                .font(TypeRamp.chip)
-                                .foregroundStyle(.green)
-                        }
                     }
-                    Text(summary(importedCount: imported.count, probedCount: probedCount))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .countText()
+                    if let summary = summary(importedCount: imported.count, probedCount: probedCount) {
+                        Text(summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .countText()
+                    }
                 }
 
                 Spacer()
@@ -68,14 +65,21 @@ struct FirstPartyProviderRow: View {
         }
     }
 
-    private func summary(importedCount: Int, probedCount: Int?) -> String {
-        let base = "Tools come from \(provider.name)’s own MCP server and match the installed version."
+    private func summary(importedCount: Int, probedCount: Int?) -> String? {
         if importedCount > 0 {
-            return "\(base) \(counted(importedCount, "tool")) added."
+            return "\(counted(importedCount, "tool")) added"
         }
         if let probedCount {
-            return "\(base) \(counted(probedCount, "tool")) available."
+            return "\(counted(probedCount, "tool")) available"
         }
-        return base
+        return nil
+    }
+
+    /// Said once under a list of these rows, never on each row.
+    static var provenanceNote: some View {
+        Text("Each one's tools come from its own MCP server and match the installed version.")
+            .font(TypeRamp.truthNote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

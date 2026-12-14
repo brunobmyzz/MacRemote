@@ -141,7 +141,6 @@ extension AppModel {
 enum ToolInspectorTab: String, CaseIterable, Identifiable {
     case overview
     case definition
-    case permissions
     case activity
 
     var id: String { rawValue }
@@ -150,7 +149,6 @@ enum ToolInspectorTab: String, CaseIterable, Identifiable {
         switch self {
         case .overview: "Overview"
         case .definition: "Definition"
-        case .permissions: "Permissions"
         case .activity: "Activity"
         }
     }
@@ -168,8 +166,7 @@ struct ToolInspector: View {
     let onTest: (ToolDefinition) -> Void
     let onDuplicate: (ToolDefinition) -> Void
     let onRemove: (ToolDefinition) -> Void
-    /// Share (true) or stop sharing (false) the selected tools.
-    let onShareSelection: (Bool) -> Void
+    let onShareSelection: () -> Void
     let onRemoveSelection: () -> Void
     /// One-shot deep link (CLI-27 Edit → Definition, CLI-30 Review… → Overview).
     @Binding var requestedTab: ToolInspectorTab?
@@ -247,12 +244,7 @@ struct ToolInspector: View {
             Divider()
 
             FlowLayout {
-                if let title = selection.shareTitle {
-                    Button(title) { onShareSelection(true) }
-                }
-                if let title = selection.stopSharingTitle {
-                    Button(title) { onShareSelection(false) }
-                }
+                Button("Share With…", action: onShareSelection)
                 if let title = selection.removeTitle {
                     Button(title, role: .destructive) { onRemoveSelection() }
                 }
@@ -266,9 +258,8 @@ struct ToolInspector: View {
         HStack(spacing: Space.s3) {
             Image(systemName: tool.isMCPBridge ? "point.3.connected.trianglepath.dotted" : tool.category.iconSystemImage)
                 .font(.callout)
-                .foregroundStyle(tool.isMCPBridge ? .teal : tool.category.iconTint)
+                .foregroundStyle(.secondary)
                 .frame(width: 24, height: 24)
-                .background((tool.isMCPBridge ? Color.teal : tool.category.iconTint).opacity(0.13), in: AppShape.mono)
                 .accessibilityHidden(true)
 
             Text(tool.name)
@@ -277,9 +268,6 @@ struct ToolInspector: View {
 
             Spacer()
 
-            if !appModel.isToolExposed(tool) {
-                StateChip("Not Shared", role: .off)
-            }
         }
     }
 
@@ -290,8 +278,6 @@ struct ToolInspector: View {
             ToolOverviewTab(tool: tool)
         case .definition:
             definitionTab(for: tool)
-        case .permissions:
-            ToolPermissionsTab(tool: tool)
         case .activity:
             ToolActivityTab(tool: tool)
         }
@@ -352,6 +338,8 @@ private struct ToolOverviewTab: View {
                     publisherChangeBlock(previous: provenance.signingIdentityAtAdd, current: currentIdentity)
                 }
 
+                ToolSharedWithSection(tool: tool).id(tool.id)
+
                 if !tool.summary.isEmpty {
                     summaryBlock
                 }
@@ -377,8 +365,6 @@ private struct ToolOverviewTab: View {
                 }
 
                 longRunningToggle
-
-                allowanceSummary
             }
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -404,13 +390,13 @@ private struct ToolOverviewTab: View {
         return provenance.summaryOrigin ?? provenance.sourceKind.displayName
     }
 
+    /// The mode is a plain fact, so it is a row in the grid below.
     private var chipRow: some View {
         HStack(spacing: Space.s1) {
             StateChip(capability: tool.capability)
             if tool.asksBeforeRunning {
                 StateChip.asksFirst
             }
-            StateChip(tool.modeDisplayTitle, tint: .blue)
         }
     }
 
@@ -445,29 +431,32 @@ private struct ToolOverviewTab: View {
         return "Command"
     }
 
+    /// Machine font only for the IDs; names and prose wrap.
     private var identityRows: [KeyValueRow] {
         var rows = [KeyValueRow("Tool ID", tool.id)]
         if tool.isMCPBridge {
             if let serverName = tool.mcpBridgeServerName {
-                rows.append(KeyValueRow("Server", serverName))
+                rows.append(KeyValueRow("Server", serverName, isMachine: false))
             }
             if let toolName = tool.mcpBridgeToolName {
                 rows.append(KeyValueRow("Upstream Tool", toolName))
             }
         } else if tool.provenance != nil {
-            rows.append(KeyValueRow("Source", "Found on This Mac"))
+            rows.append(KeyValueRow("Source", "Found on This Mac", isMachine: false))
         } else if let preset = DefaultToolPresetCatalog.preset(toolID: tool.id) {
-            rows.append(KeyValueRow("Source", preset.publisher.title))
+            rows.append(KeyValueRow("Source", preset.publisher.title, isMachine: false))
         } else {
-            rows.append(KeyValueRow("Source", tool.isUserDefined ? "Added by You" : "Built-in"))
+            rows.append(KeyValueRow("Source", tool.isUserDefined ? "Added by You" : "Built-in", isMachine: false))
         }
+        rows.append(KeyValueRow("Mode", tool.modeDisplayTitle, isMachine: false))
         rows.append(
             KeyValueRow(
                 "Limits",
-                "\(formattedToolTimeout(tool.timeoutSeconds)) · \(tool.outputByteLimit / 1024) KB"
+                "\(formattedToolTimeout(tool.timeoutSeconds)) · \(tool.outputByteLimit / 1024) KB",
+                isMachine: false
             )
         )
-        rows.append(KeyValueRow("Result Card", appModel.resultCardStatus(for: tool)))
+        rows.append(KeyValueRow("Result Card", appModel.resultCardStatus(for: tool), isMachine: false))
         return rows
     }
 
@@ -625,28 +614,6 @@ private struct ToolOverviewTab: View {
         .controlSize(.small)
     }
 
-    private var allowanceSummary: some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Always Allow")
-                .font(TypeRamp.cardTitle)
-            Text(allowanceText)
-                .font(TypeRamp.rowDetail)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var allowanceText: String {
-        guard tool.asksBeforeRunning else {
-            return "Runs without asking for every app. Read-only tools never ask."
-        }
-        let names = appModel.connectedClients
-            .filter { appModel.isToolAlwaysAllowed(toolID: tool.id, clientID: $0.id) }
-            .map(\.name)
-        guard !names.isEmpty else {
-            return "No app can run this without asking."
-        }
-        return "Always allowed for \(names.joined(separator: ", "))."
-    }
 }
 
 // MARK: - Definition tab (D8 — edit in place)
@@ -759,7 +726,7 @@ private struct BridgeDefinitionView: View {
     private var rows: [KeyValueRow] {
         var rows: [KeyValueRow] = []
         if let serverName = tool.mcpBridgeServerName {
-            rows.append(KeyValueRow("Server", serverName))
+            rows.append(KeyValueRow("Server", serverName, isMachine: false))
         }
         if let bridge = tool.mcpBridge {
             rows.append(KeyValueRow("Address", bridge.serverURL))
@@ -891,9 +858,9 @@ struct ToolDefinitionForm: View {
     private var modeConsequence: String {
         switch draft.mode {
         case .cliAdapter:
-            "Flexible Command lets the app choose exact arguments; advanced catalog fallbacks ask for every call by default"
+            "Flexible Command lets the app choose the arguments, so it asks you first."
         case .commandTemplate:
-            "Fixed Command runs exactly the arguments you list — apps can only fill in the placeholders you define"
+            "Fixed Command runs exactly the arguments you list. Apps fill in only the placeholders."
         }
     }
 
@@ -935,9 +902,9 @@ struct ToolDefinitionForm: View {
             Section("Arguments") {
                 if draft.processInvocationOverride != nil,
                    draft.processInvocationOverrideArgumentPattern == draft.argumentPattern {
-                    Label("Dedicated semantic workflow", systemImage: "sparkles")
+                    Text("Typed parameters")
                         .font(TypeRamp.rowDetail)
-                    Text("The catalog maps the typed parameters below to an exact argument array. No shell is used.")
+                    Text("Each parameter fills a fixed spot in the command. No shell is used.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -950,7 +917,7 @@ struct ToolDefinitionForm: View {
                         .foregroundStyle(.secondary)
 
                     if let preview = parameterPreview {
-                        Label(preview, systemImage: "sparkles")
+                        Text(preview)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -959,11 +926,7 @@ struct ToolDefinitionForm: View {
             }
         } else {
             Section("Arguments") {
-                LabeledContent("App provides") {
-                    Text("args, stdin")
-                        .font(TypeRamp.machineCallout)
-                }
-                Text("The app chooses the arguments. Every risky call still asks you first.")
+                Text("The app chooses the arguments and input.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -994,7 +957,7 @@ struct ToolDefinitionForm: View {
                     Text(capability.title).tag(capability)
                 }
             }
-            Text("Write and Destructive tools ask first unless the app is Always Allowed. A few high-risk tools ask every time by default, and turning Always Allow on for one takes an extra confirmation.")
+            Text("Write and Destructive tools ask first unless the app is Always Allowed. A few high-risk tools ask every time.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -1086,7 +1049,7 @@ struct ToolDefinitionForm: View {
         } header: {
             Text("macOS Permissions")
         } footer: {
-            Text("MacRemote checks these before sharing the tool — they power the Readiness checks on Connection.")
+            Text("Readiness on the Connection page checks these.")
                 .font(TypeRamp.truthNote)
                 .foregroundStyle(.secondary)
         }
@@ -1140,69 +1103,52 @@ struct ToolDefinitionForm: View {
     }
 }
 
-// MARK: - Permissions tab (MO-3 — the clientToolPermissionSnapshot pivot)
+// MARK: - Sharing and Always Allow
 
-private struct ToolPermissionsTab: View {
+private struct ToolSharedWithSection: View {
     @Environment(AppModel.self) private var appModel
 
     let tool: ToolDefinition
 
-    @State private var filterText = ""
     /// The app awaiting the D49 consent step, plus the switch position held for
     /// it so the control does not snap back while the dialog is up.
-    @State private var pendingGrantRow: AppRow?
+    @State private var pendingGrantClient: ConnectedClient?
 
-    private struct AppRow: Identifiable, Equatable {
-        let id: String
-        let name: String
-        let trustID: String?
-        let isConnected: Bool
-    }
+    @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            Text("Who can run this without asking?")
-                .font(TypeRamp.rowDetail)
-                .foregroundStyle(.secondary)
-
-            if !tool.asksBeforeRunning {
-                // D79: a read-only tool never asks, so there is no switch to offer.
-                Text("Every app. Read-only tools never ask, so there is nothing to allow.")
-                    .font(TypeRamp.rowDetail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else if tool.refusesAlwaysAllow {
-                // D90: a tool that changes My Skills takes no grant, so there is no switch to offer.
-                Text("No app. A skill's text reaches every app's assistant, so MacRemote asks you before each change.")
-                    .font(TypeRamp.rowDetail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                TextField("Filter apps", text: $filterText)
-                    .textFieldStyle(.roundedBorder)
-
-                if filteredRows.isEmpty {
-                    VStack(alignment: .leading, spacing: Space.s1) {
-                        Text(filterText.isEmpty ? "No app can run this tool without asking." : "No apps match “\(filterText)”.")
-                            .font(TypeRamp.rowDetail)
-                            .foregroundStyle(.secondary)
-                        if filterText.isEmpty {
-                            Text("Approve a request with Always Allow to change that.")
-                                .font(TypeRamp.truthNote)
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: Space.s3) {
-                            ForEach(filteredRows) { row in
-                                appRow(row)
-                            }
-                        }
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack {
+                Text("Shared With").font(TypeRamp.cardTitle)
+                Spacer()
+                ToolSharingButton(name: tool.name, tools: [tool], compact: true) { error = $0[tool.id] }
+            }
+            if let error {
+                Text(error).foregroundStyle(.red).font(TypeRamp.rowDetail)
+            }
+            let recipients = appModel.appsSharing(tool)
+            if !recipients.isEmpty {
+                let canAllow = tool.asksBeforeRunning && !tool.refusesAlwaysAllow
+                if canAllow {
+                    Text("Always Allow")
+                        .font(TypeRamp.truthNote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                ForEach(recipients) { client in
+                    HStack {
+                        ConnectedAppIconView(clientName: client.name, redirectURIs: client.redirectURIs,
+                            clientSuppliedIcons: appModel.clientSuppliedIcons(forClientID: client.id), size: .compact)
+                        Text(client.displayName).lineLimit(2).truncationMode(.middle)
+                        Spacer()
+                        if canAllow { alwaysAllowCell(client) }
                     }
                 }
+                Text(footnote)
+                    .font(TypeRamp.truthNote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            Spacer(minLength: 0)
 
             if !staleKeys.isEmpty {
                 HStack(spacing: Space.s2) {
@@ -1216,57 +1162,43 @@ private struct ToolPermissionsTab: View {
                 }
             }
         }
-        .padding(Space.s4)
         .confirmationDialog(
-            "Always allow \u{201C}\(tool.name)\u{201D} for \(pendingGrantRow?.name ?? "this app")?",
+            "Always allow \u{201C}\(tool.name)\u{201D} for \(pendingGrantClient?.displayName ?? "this app")?",
             isPresented: Binding(
-                get: { pendingGrantRow != nil },
-                set: { if !$0 { pendingGrantRow = nil } }
+                get: { pendingGrantClient != nil },
+                set: { if !$0 { pendingGrantClient = nil } }
             ),
             titleVisibility: .visible
         ) {
             Button("Always Allow") {
-                if let row = pendingGrantRow {
-                    setAllowed(true, for: row)
+                if let client = pendingGrantClient {
+                    setAllowed(true, for: client)
                 }
-                pendingGrantRow = nil
+                pendingGrantClient = nil
             }
-            Button("Cancel", role: .cancel) { pendingGrantRow = nil }
+            Button("Cancel", role: .cancel) { pendingGrantClient = nil }
         } message: {
-            Text(pendingGrantRow.flatMap { consequence(for: $0) } ?? "")
+            Text(pendingGrantClient.flatMap { consequence(for: $0) } ?? "")
         }
     }
 
-    private func appRow(_ row: AppRow) -> some View {
-        Toggle(isOn: allowBinding(for: row)) {
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text(row.name)
-                MonoValue(row.id, font: TypeRamp.machineCaption, onCopy: {
-                    appModel.appendLog(level: .info, "Copied app ID \(row.id).")
-                })
-                .foregroundStyle(.secondary)
-            }
+    private var footnote: String {
+        if !tool.asksBeforeRunning {
+            return "Read-only, so it runs without asking in every app it's shared with."
         }
-        .toggleStyle(.deferredSwitch)
-        .controlSize(.small)
+        if tool.refusesAlwaysAllow {
+            return "MacRemote asks you before each change to a skill."
+        }
+        return "Always Allow runs it in that app without asking you first. Stopping sharing turns it off."
     }
 
-    private var allRows: [AppRow] {
-        var rows = appModel.connectedClients.map {
-            AppRow(id: $0.id, name: $0.name, trustID: $0.trustID, isConnected: true)
-        }
-        rows += staleKeys.map {
-            AppRow(id: $0, name: "App no longer connected", trustID: $0, isConnected: false)
-        }
-        return rows
-    }
-
-    private var filteredRows: [AppRow] {
-        guard !filterText.isEmpty else { return allRows }
-        return allRows.filter {
-            $0.name.localizedCaseInsensitiveContains(filterText) ||
-                $0.id.localizedCaseInsensitiveContains(filterText)
-        }
+    private func alwaysAllowCell(_ client: ConnectedClient) -> some View {
+        Toggle("Always Allow", isOn: allowBinding(for: client))
+            .toggleStyle(.deferredSwitch)
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(!appModel.appSharing(tool, with: client))
+            .accessibilityLabel("Always allow \(tool.name) for \(client.displayName)")
     }
 
     /// Snapshot keys (client or trust IDs) that still allow this tool but no longer
@@ -1280,32 +1212,29 @@ private struct ToolPermissionsTab: View {
             .sorted()
     }
 
-    private func allowBinding(for row: AppRow) -> Binding<Bool> {
+    private func allowBinding(for client: ConnectedClient) -> Binding<Bool> {
         Binding(
             get: {
-                if pendingGrantRow == row { return true }
-                guard let trustID = row.trustID else {
-                    return appModel.isToolAlwaysAllowed(toolID: tool.id, clientID: row.id)
-                }
-                return appModel.clientToolPermissionSnapshot[trustID]?.contains(tool.id) == true
+                pendingGrantClient?.id == client.id
+                    || appModel.clientToolPermissionSnapshot[client.trustID]?.contains(tool.id) == true
             },
             set: { isAllowed in
-                guard isAllowed, consequence(for: row) != nil else {
-                    setAllowed(isAllowed, for: row)
+                guard isAllowed, consequence(for: client) != nil else {
+                    setAllowed(isAllowed, for: client)
                     return
                 }
-                pendingGrantRow = row
+                pendingGrantClient = client
             }
         )
     }
 
     /// `nil` for ordinary tools — those grant straight from the switch.
-    private func consequence(for row: AppRow) -> String? {
-        AlwaysAllowConsequence.text(for: tool, clientName: row.name)
+    private func consequence(for client: ConnectedClient) -> String? {
+        AlwaysAllowConsequence.text(for: tool, clientName: client.displayName)
     }
 
-    private func setAllowed(_ isAllowed: Bool, for row: AppRow) {
-        appModel.setToolAlwaysAllowed(isAllowed, toolID: tool.id, clientID: row.id, clientTrustID: row.trustID)
+    private func setAllowed(_ isAllowed: Bool, for client: ConnectedClient) {
+        appModel.setToolAlwaysAllowed(isAllowed, toolID: tool.id, clientID: client.id, clientTrustID: client.trustID)
     }
 
     private func cleanUpStaleRules() {
@@ -1387,7 +1316,7 @@ private struct ToolActivityTab: View {
                         .font(TypeRamp.machineCaption)
                         .foregroundStyle(.secondary)
                     StateChip(request.stateTitle, role: stateRole(for: request.state))
-                    Text(request.clientName ?? "App")
+                    Text(appModel.appDisplayName(trustID: request.clientTrustID, fallback: request.clientName) ?? "App")
                         .font(TypeRamp.rowDetail)
                         .lineLimit(1)
                 }

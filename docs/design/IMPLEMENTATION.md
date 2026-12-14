@@ -27,7 +27,7 @@ own icon/favicon art (`AppIcon.icon`, `Assets.car`, `AppIcon.icns`,
 `Favicon.{ico,png}`, `MacRemoteConnectorIcon{,128,64}.png`) is excluded file by file — it is copied
 into the `.app` by `script/build_and_run.sh` and served from disk through
 `LocalMCPServer.staticResourceData`, not from `Bundle.module`. What *is* declared
-as a resource: `Shaders/default.metallib`, `Widget/MacRemoteWidget.html`, and
+as a resource: `Widget/MacRemoteWidget.html` and
 `.copy("Resources/ConnectedAppIcons")`. The connected-app icons are copied as a
 **directory** so the artwork, `MANIFEST.json`, and `THIRD-PARTY-NOTICES.md` stay
 together and the manifest's hashes stay checkable from tests. A `.copy`
@@ -40,7 +40,7 @@ themselves. Adding a file under `Resources/` that must **not** reach
 
 Window IDs are centralized in `MacRemoteWindowID` (`Models/NavigationSection.swift`).
 
-`AppDelegate` owns the `AppModel` and does the app-level launch work (automatic discovery, plus what the model's init starts: notifications and Go Public at Launch) and the quit gate. None of it waits for a window: at login, macOS can relaunch MacRemote with no windows open. It never calls `NSApp.activate` at launch: after a windowless launch the pending activation would make the first Approval window key (D4).
+`AppDelegate` owns the `AppModel` and does the app-level launch work (automatic discovery, plus what the model's init starts: notifications, Start Server at Launch, and Go Public at Launch) and the quit gate. None of it waits for a window: at login, macOS can relaunch MacRemote with no windows open. It never calls `NSApp.activate` at launch: after a windowless launch the pending activation would make the first Approval window key (D4).
 
 | Scene | ID | Notes |
 |---|---|---|
@@ -88,15 +88,16 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 | `ConnectionTailnetCard.swift` | `ConnectionTailnetTile` + `ConnectionTailnetCard` (D93): the **Share on Your Tailnet** switch, a state chip, the tailnet address with **Copy**, the **Connect from another Mac** commands, and each problem's sentence and fix; `tailnetSummaryLine` is shared by the tile and the collapsed card | §4.4 |
 | `ToolsView.swift` | The Tools page (D63): an `HStack` of the source column and one page per source; filter chips, Group By, category/source/capability sections, server sections with **Open**, the candidate tool preview, the All MCP Servers scan status, Scan, **Add MCP Server…** (D94), Add ▾ (Add from Library… / Add MCP Server… / Scan for MCP Servers), the Remove Server confirmation (`ServerRemovalRequest`). Multi-selection (D92): the keys and the bulk verbs act only on the selected tools drawn on the page (filter chip, search, open sections; `ToolMultiSelection.inView`), for one selected tool or many; the inspector still shows a lone selected tool whose row is out of view; a selected row's context menu offers **Share N Tools** / **Stop Sharing N Tools** / **Remove N Tools…**, ⌫ asks once, the "Remove N tools?" confirmation removes the set captured when it opened (`deleteUserTools(ids:)`), and ⌃⌘S / ⌘D / ⌘⏎ act only on a single selected tool | §5.1, D92 |
 | `ToolsSourceColumn.swift` | `ToolsSource` (persisted selection), the source list, `MCPServerStatus` (chip + column glyph per state) | §5.1, D63 |
-| `ToolsServerHeader.swift` | `ToolsPageHeader` plus the imported-server and candidate pages: Sign In…/Sign Out (D62), Refresh, Share All, Import, endpoint, progress, errors; the More menu's **Remove Server…** on a server from MacRemote's own list (D94) | §5.1, D62/D63/D94 |
+| `ToolsServerHeader.swift` | `ToolsPageHeader` plus the imported-server and candidate pages: Sign In…/Sign Out (D62), Refresh, sharing picker, Import, endpoint, progress, errors; the More menu's **Remove Server…** on a server from MacRemote's own list (D94) | §5.1, D62/D63/D94 |
 | `AddMCPServerSheet.swift` | Add MCP Server (D94): Name, Command \| Address, the command preview (one chip per item from `AddedMCPServers.commandItems(from:)`), optional Environment lines, inline problems; **Add Server** calls `AppModel.addMCPServer(name:server:)` | §5.1, D94 |
-| `ToolInspector.swift` | `.inspector` — Overview; Definition owns the 1 s–24 h timeout; Permissions/Activity + Test/Duplicate/Remove. With several tools selected (D92): "N tools selected", the context menu's three verbs, and "M built-in tools can't be removed." when built-in tools are selected | §5.1, D92 |
+| `ToolInspector.swift` | `.inspector` — Overview; Definition owns the 1 s–24 h timeout; Shared With at the top of Overview, Activity + Test/Duplicate/Remove. With several tools selected (D92): "N tools selected", Share With… and Remove…, and "M built-in tools can't be removed." when built-in tools are selected | §5.1, D92 |
 | `SkillsView.swift` | The Skills page (D90): a fixed 300 pt column (All / Shared / Not Shared / Issues chips; toolbar Sort By and source Filter menus, `SkillsSort` / `SkillsSource`; **My Skills** first: the folder row and its skills, then Built into MacRemote / From MCP Servers / Found on This Mac) and the detail: `MySkillsOverview` (folder header, trust note, cards, the no-folder and missing-folder states), `SkillEditor` for an owner skill, `SkillReader` (the editor read-only, over `skillPreview`) for any other, `SkillPreviewPane` for a refused bridged one. Also `NewSkillSheet`, `RenameSkillSheet`, the Move to Trash confirmation, and the folder picker | §5.1a, D90 |
-| `SkillViews.swift` | `SkillRowView` (name, `originDescription`, description, Not Shared / Can't Share, Edited dot, Share switch, refusal line) and `SkillPreviewPane` (D84's read-only view, now only for a refused bridged skill: origin, refusal or omission, description, address/size/file grid, each file's served text) | §5.1a, D84 |
+| `SkillViews.swift` | `SkillRowView` (name, `originDescription`, description, Not Shared / Can't Share, Edited dot, sharing picker, refusal line) and `SkillPreviewPane` (D84's read-only view, now only for a refused bridged skill: origin, refusal or omission, description, address/size/file grid, each file's served text) | §5.1a, D84 |
 | `SkillEditor.swift` | `SkillEditor` (bar with Save ⌘S / Revert, notices and disk conflicts, the disclosure rail, the identity header or a reference's path line, the text, the address status line), `SkillIdentityHeader` (name with live checks, the description as "What an app reads before it loads this skill" with its count, typed tokens, the YAML switch and raw header), `SkillDisclosureRail` (the three load levels with `BudgetMeter`s, reference files, outline, checks) | §5.1a, D90 |
 | `SkillTextView.swift` / `SkillHighlighter.swift` | The editor's AppKit text view (TextKit 1 for per-range tooltips; smart quotes off; its own undo per file; reference mentions are links) and the pure analysis it colors from: headings, lists, inline and fenced code, `references/` and `skill://` mentions, MacRemote tool ids and names (shared / Not Shared / unknown with the closest id), outline, and issues | §5.1a, D90 |
 | `ToolLibrarySheet.swift` | Bundles / Found on This Mac / Presets / Custom | §5.1 |
-| `AppsView.swift` | `AppCard` per connected app + per-category policy groups; page-level app search (`AppsView.matches(_:query:)`), in-card tool filter, three session chips, **Sign Out…**, 30 s liveness `.task` | §5.2 |
+| `SharedWith.swift` | `SharingButton`, `SharingPicker`, `ToolSharingButton` and `SkillAppsButton` show and edit a single audience. The picker holds a draft until Apply. | §5.1, §5.1a, D99 |
+| `AppsView.swift` | `AppCard` per connected app + per-category policy groups; page-level app search (`AppsView.matches(_:query:)`), in-card tool filter, session chip only while waiting or expired (D97), **Sign Out…**, 30 s liveness `.task` | §5.2 |
 | `RequestsView.swift` | Pending (`ApprovalCard` inline) + session history + Deny-All bar | §5.3 |
 | `ApprovalCard.swift` | The approval anatomy (actor/capability/scope/countdown); window + inline + onboarding variants. `ApprovalArgumentList` shows every argument of a tool call in full (D68) and says "More below…" when its box holds more than it shows; `consequenceSection` shows a sign-in's matching code and return destination (D69) | §5.4 |
 | `ApprovalWindowView.swift` | Floating-window host; "1 of N" paging over `pendingInterrupts`; reports the card on screen through `AppModel.presentedInterruptID` (D70) | §5.4 |
@@ -191,7 +192,11 @@ Approval window, and onboarding alike.
   off); the attempt checks it after every wait and stops quietly once it is
   gone. The launch itself starts the link through the private
   `startTunnelForOwnerOrLaunch()`, so it does not cancel itself.
-  `waitForNetworkAtLaunch` is the network wait, replaceable by tests. The decision is the pure `GoPublicAtLaunchCheck`
+  `waitForNetworkAtLaunch` is the network wait, replaceable by tests.
+  `startServerAtLaunch` (`MacRemote.startServerAtLaunch`, D100) and
+  `setStartServerAtLaunch(_:)`; `startServerAtLaunchIfEnabled()` runs from the
+  same launch task just before `goPublicAtLaunchIfEnabled()`, and tailnet
+  sharing follows the server through `reconcileTailnetSharing()`. The decision is the pure `GoPublicAtLaunchCheck`
   (`Models/GoPublicAtLaunch.swift`), asked before and after
   `ensureLocalServerRunning()`; a block is written to Activity and posted as a
   status notification. Before the helper starts it waits up to 2 minutes for
@@ -271,9 +276,9 @@ Approval window, and onboarding alike.
   the Not Shared list, one update of the running server, and one Activity line
   ("Shared N tools; M stayed Not Shared; connected apps can refresh their tool
   list.", the middle and last parts only when they apply). A tool that can't
-  be shared stays as it was and returns its reason by id for its row. The Tools list's group Share All / Share None menus and the
-  selection's Share and Stop Sharing use it; `setToolEnabled(id:enabled:)`
-  calls it with one id.
+  be shared stays as it was and returns its reason by id for its row. Every
+  sharing picker calls it through `share(_:with:)`, which passes the audience
+  so it is saved first (D99).
 - Token lifetimes (D24): `oauthAccessTokenTTLSeconds` /
   `setOAuthAccessTokenTTLSeconds(_:)`, `oauthRefreshTokenTTLSeconds` /
   `setOAuthRefreshTokenTTLSeconds(_:)` — bound by the Settings › Security pickers.
@@ -340,6 +345,15 @@ Approval window, and onboarding alike.
 
 `NSApp` is nil in test processes; the window/dock/notification helpers guard it.
 Do not remove those guards.
+
+## Per-app access and nicknames (added 2026-12-11, D96)
+
+- `Stores/AppAccessStore.swift` — `AppAccess` (nickname, `seesNewItems`, tool and skill exceptions) and `AppAccessStore` (UserDefaults `MacRemote.appAccess.v1`, by trust ID; the optional newApps field defaults to the prior all-items policy on upgrade). `AppAccessContext.current` is resolved after the catalog snapshot from the current request’s provider.
+- `Services/LocalMCPServer.swift` — `dispatchMCP` wraps every request in `AppAccessContext.$provider.withValue`; `servedTools()` is the filtered list for list, catalog, Tasks, upload, and result-card paths; `executeToolCall` filters by `client.clientTrustID` directly. `skillsReply` serves `skillCatalog().visible(to:)`.
+- `Services/SkillCatalog.swift` — `ServedSkillCatalog.visible(to:)` keeps names and addresses as the whole catalog assigned them.
+- `Stores/AppModel+AppAccess.swift` — `namingClients` (fills `ConnectedClient.displayName`), `appDisplayName(trustID:fallback:)`, `setNickname`, `appSharing(_:with:)`, `appsSharing`, `share(_:with:)`, `applyAudience(_:to:)` (save before enabling, revoke excluded grants), `audience(for:)` (nil for Mixed), `setSeesNewItems`, `NewAppSetup` and `applyNewAppSetup` (approval), `prospectiveAccess`.
+- Sign Out, Sign Out All, credential revocation, and a new private address clear the matching records.
+- Tests: `AppAccessTests`, `LocalMCPServerTests.aToolHiddenFromOneAppIsLeftOutOfItsListAndRefused`, `MCPSkillsTests.aSkillHiddenFromTheAppIsNotListedOrServed`.
 
 ## Stable tool identity and permission binding
 
@@ -1126,7 +1140,7 @@ rings). Shapes are flat SVGs; the system adds the glass edges and shadows.
 
 Every other icon file is built from that document and committed, because the
 Command Line Tools toolchain has neither the asset compiler nor Icon
-Composer's renderer (the same reason `Shaders/default.metallib` is committed):
+Composer's renderer:
 
 - `Assets.car` is the layered icon macOS draws, in every icon style (Default,
   Dark, Clear, Tinted). The bundle's `CFBundleIconName` names it;
@@ -1450,7 +1464,7 @@ third-party Flexible Command.
   `catalogUpdateCount(in:)` counts refreshes, adoptions, and retirements. A
   scope with that work shows **Update from Catalog**; otherwise a scope with
   missing presets shows its counted **Add** (an app header) or **Install** (a
-  bundle), and a complete one shows **All Added ✓**
+  bundle), and a complete one shows secondary text **All added** (D97)
   (`ToolLibraryCatalogScopeAction.resolve`).
 - Adding from the Library: an app's **Add N Tools** and a bundle's **Install N
   Tools** run `AppModel.addUserTools`, which adds only missing presets. Fixed

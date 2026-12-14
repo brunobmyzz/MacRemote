@@ -34,7 +34,7 @@ extension SkillState {
         case .served:
             nil
         case .notShared:
-            StateChip("Not Shared", role: .off)
+            nil
         case .leftOut:
             StateChip("Not Shared", systemImage: StatusRole.attention.symbolName, role: .attention)
         case .refused:
@@ -43,20 +43,16 @@ extension SkillState {
     }
 }
 
-/// A skill's row: icon, name, where it comes from, its description, and a
-/// Shared switch that behaves like a tool's. The chip and the line under the
-/// row say what apps get (`SkillState`), not only where the switch is: a
-/// refused skill keeps its switch off and says why, and a shared skill the
-/// catalog leaves out says why apps don't get it. An owner skill with
-/// unsaved edits says so (SPEC D90).
+/// The picker edits the sharing policy. Warnings describe actual delivery.
 struct SkillRowView: View {
     let skill: Skill
     let state: SkillState
     let error: String?
-    let shareBinding: Binding<Bool>
+    let onShare: (SharingAudience) -> Void
     /// Off in My Skills, where every row has the same origin.
     var showsOrigin = true
     var isEdited = false
+    var compactSharing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
@@ -92,7 +88,6 @@ struct SkillRowView: View {
                     .textSelection(.enabled)
             }
         }
-        .opacity(state == .served ? 1 : 0.62)
         .help(skill.originDescription)
     }
 
@@ -130,24 +125,19 @@ struct SkillRowView: View {
                 }
             }
 
-            Toggle("Share", isOn: shareBinding)
-                .toggleStyle(.deferredSwitch)
-                .labelsHidden()
-                .controlSize(.small)
-                .disabled(skill.refusal != nil)
-                .accessibilityLabel("Share \(skill.name)")
+            SkillAppsButton(skill: skill, compact: compactSharing, onShare: onShare)
         }
     }
 }
 
-/// The skill glyph, sized and tinted like a tool row's icon.
+/// The skill glyph: a plain secondary symbol in a tool row icon's 24 pt
+/// slot, so rows line up.
 struct SkillIcon: View {
     var body: some View {
         Image(systemName: "text.book.closed")
             .font(.callout)
-            .foregroundStyle(.indigo)
+            .foregroundStyle(.secondary)
             .frame(width: 24, height: 24)
-            .background(Color.indigo.opacity(0.13), in: AppShape.mono)
             .accessibilityHidden(true)
     }
 }
@@ -162,7 +152,7 @@ struct SkillPreviewPane: View {
     @Environment(AppModel.self) private var appModel
 
     let skill: Skill
-    let shareBinding: Binding<Bool>
+    let onShare: (SharingAudience) -> Void
 
     var body: some View {
         let preview = appModel.skillPreview(skill)
@@ -225,11 +215,7 @@ struct SkillPreviewPane: View {
 
             Spacer()
 
-            Toggle("Shared", isOn: shareBinding)
-                .toggleStyle(.deferredSwitch)
-                .fixedSize()
-                .disabled(skill.refusal != nil)
-                .accessibilityLabel("Share \(skill.name)")
+            SkillAppsButton(skill: skill, compact: true, onShare: onShare)
         }
     }
 
@@ -245,7 +231,7 @@ struct SkillPreviewPane: View {
         }
         if !preview.files.isEmpty {
             let bytes = preview.files.reduce(0) { $0 + $1.size }
-            rows.append(KeyValueRow("Size", "\(bytes.formatted()) bytes in \(counted(preview.files.count, "file"))"))
+            rows.append(KeyValueRow("Size", "\(bytes.formatted(.byteCount(style: .file))) in \(counted(preview.files.count, "file"))", isMachine: false))
         }
         switch skill.origin {
         case .builtIn:
@@ -253,7 +239,7 @@ struct SkillPreviewPane: View {
         case .mySkills(let folder):
             rows.append(KeyValueRow("File", folder + "/" + Skill.skillFileName))
         case .bridgedServer(_, let serverName, _):
-            rows.append(KeyValueRow("Server", serverName))
+            rows.append(KeyValueRow("Server", serverName, isMachine: false))
         case .foundOnDisk(_, _, let folder):
             rows.append(KeyValueRow("File", folder + "/" + Skill.skillFileName))
         }
@@ -269,7 +255,7 @@ struct SkillPreviewPane: View {
 
             ForEach(preview.files) { file in
                 DetailsDisclosure(
-                    "\(file.path.removingPercentEncoding ?? file.path) · \(file.size.formatted()) bytes",
+                    "\(file.path.removingPercentEncoding ?? file.path) · \(file.size.formatted(.byteCount(style: .file)))",
                     id: "skill.\(skill.id).\(file.path)",
                     initiallyExpanded: file.path == Skill.skillFileName
                 ) {

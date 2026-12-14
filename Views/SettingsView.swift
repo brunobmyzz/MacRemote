@@ -14,7 +14,7 @@ struct SettingsView: View {
             Tab {
                 NotificationSettingsPane()
             } label: {
-                Label("Notifications", systemImage: "bell.badge")
+                Label("Notifications", systemImage: "bell")
                     .symbolRenderingMode(.hierarchical)
             }
             Tab("Security", systemImage: "lock.shield") {
@@ -156,9 +156,7 @@ private struct ConnectorSignInMethodRow: View {
         LabeledContent("Sign-in method") {
             HStack(spacing: Space.s2) {
                 Text(appModel.connectorAuthMode.title)
-                if appModel.connectorAuthMode.isProductDefault {
-                    StateChip("Default", systemImage: "checkmark.seal.fill", tint: .green)
-                } else {
+                if !appModel.connectorAuthMode.isProductDefault {
                     StateChip("Advanced", systemImage: "slider.horizontal.3", tint: .orange)
                 }
             }
@@ -269,8 +267,9 @@ private struct ConnectorAdvancedSignIn: View {
 
 // MARK: - Startup (D76)
 
-/// For a Mac that stays on with nobody at it: MacRemote can open at login
-/// and bring a deployed Your Domain back by itself. Both start off.
+/// For a Mac that stays on with nobody at it: MacRemote can open at login,
+/// start its server (and with it the tailnet address), and bring a deployed
+/// Your Domain back by itself. All start off.
 private struct StartupSettingsSection: View {
     @Environment(AppModel.self) private var appModel
     /// Read so the section redraws when the Address card switches between
@@ -307,6 +306,14 @@ private struct StartupSettingsSection: View {
                 if let error = appModel.openAtLoginError {
                     caption("macOS refused the change: \(error)")
                 }
+            }
+
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Toggle("Start the server at launch", isOn: Binding(
+                    get: { appModel.startServerAtLaunch },
+                    set: { appModel.setStartServerAtLaunch($0) }
+                ))
+                caption(startServerAtLaunchCaption)
             }
 
             VStack(alignment: .leading, spacing: Space.s1) {
@@ -350,6 +357,12 @@ private struct StartupSettingsSection: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             appModel.refreshOpenAtLoginStatus()
         }
+    }
+
+    private var startServerAtLaunchCaption: String {
+        appModel.isTailnetSharingEnabled
+            ? "Apps on this Mac and your tailnet can connect as soon as MacRemote opens. If Tailscale isn't running yet, MacRemote keeps trying."
+            : "Apps on this Mac can connect as soon as MacRemote opens. Sharing on your tailnet comes back too when it's on."
     }
 
     private var openAtLoginCaption: String {
@@ -536,19 +549,17 @@ private struct ConnectorCompatibilitySummary: View {
         provider.status(for: authMode)
     }
 
+    /// One line: what the picked app supports. The pairing gets a chip only
+    /// when it is a problem; step 2 above already gives the setup line.
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(spacing: Space.s1) {
-                StateChip(provider.authLabel, systemImage: "person.badge.key", tint: .secondary)
-                StateChip(provider.headerLabel, systemImage: "curlybraces", tint: .secondary)
-                StateChip(authMode.shortTitle, systemImage: authMode.systemImage, tint: .secondary)
-                StateChip(compatibility.title, systemImage: compatibility.systemImage, tint: compatibility.tint)
-            }
-
-            Text(provider.setupLine(for: authMode))
+        HStack(spacing: Space.s2) {
+            Text("\(provider.title) supports \(provider.authLabel) · \(provider.headerLabel)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if compatibility == .limited || compatibility == .blocked {
+                StateChip(compatibility.title, systemImage: compatibility.systemImage, tint: compatibility.tint)
+            }
         }
     }
 }
@@ -593,10 +604,13 @@ private struct NotificationSettingsPane: View {
         }
     }
 
-    private var statusChip: StateChip {
+    /// "Allowed" is the normal state, so it reads as plain text; the others
+    /// keep a chip because each one needs something from you.
+    @ViewBuilder
+    private var statusChip: some View {
         switch appModel.notificationPermissionStatus {
         case .authorized:
-            StateChip("Allowed", systemImage: "checkmark.circle.fill", role: .ready)
+            Text("Allowed")
         case .denied:
             StateChip("Denied", systemImage: "bell.slash", role: .attention)
         case .notDetermined:
@@ -994,7 +1008,7 @@ private struct SecuritySettingsPane: View {
             if let token = appModel.connectorHeaderToken {
                 KeyValueGrid(rows: [
                     KeyValueRow("Token", token.clientSecret, isSensitive: true),
-                    KeyValueRow("Created", token.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    KeyValueRow("Created", token.createdAt.formatted(date: .abbreviated, time: .shortened), isMachine: false)
                 ]) { row in
                     appModel.appendLog(level: .info, "Copied the Single Header \(row.label.lowercased()).")
                 }
@@ -1049,7 +1063,7 @@ private struct OAuthCredentialPanel: View {
             KeyValueGrid(rows: [
                 KeyValueRow("Client ID", credential.clientID),
                 KeyValueRow("Client Secret", credential.clientSecret, isSensitive: true),
-                KeyValueRow("Created", credential.createdAt.formatted(date: .abbreviated, time: .shortened))
+                KeyValueRow("Created", credential.createdAt.formatted(date: .abbreviated, time: .shortened), isMachine: false)
             ]) { row in
                 auditAction(auditLine(for: row.label))
             }

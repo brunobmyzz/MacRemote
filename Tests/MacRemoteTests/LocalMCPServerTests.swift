@@ -2451,7 +2451,7 @@ struct LocalMCPServerTests {
 
     @Test func clientToolPermissionSkipsHostApprovalForDestructiveTool() async throws {
         let defaultsSuite = "MacRemoteTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
+        let defaults = try #require(TestDefaults.suite(defaultsSuite))
         defer { defaults.removePersistentDomain(forName: defaultsSuite) }
 
         let coordinator = OAuthCoordinator()
@@ -2518,7 +2518,7 @@ struct LocalMCPServerTests {
     /// grant, shown here on an every-call Flexible Command.
     @Test func clientToolPermissionSkipsApprovalForEveryCallFlexibleCommand() async throws {
         let defaultsSuite = "MacRemoteTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
+        let defaults = try #require(TestDefaults.suite(defaultsSuite))
         defer { defaults.removePersistentDomain(forName: defaultsSuite) }
 
         let coordinator = OAuthCoordinator()
@@ -2636,6 +2636,60 @@ struct LocalMCPServerTests {
         #expect(deniedDecision.grantStoreHit == false)
         let reloaded = ApprovalDecisionLog(fileURL: decisionLogURL)
         #expect(reloaded.snapshot == decisionLog.snapshot)
+    }
+
+    /// SPEC D96, the issue #22 setup: an admin and a worker share one
+    /// MacRemote. A tool hidden from the worker is missing from its list and
+    /// refused when it calls it anyway; the admin lists and runs it.
+    @Test func aToolHiddenFromOneAppIsLeftOutOfItsListAndRefused() async throws {
+        let suite = "MacRemoteTests.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let access = AppAccessStore(userDefaults: defaults)
+        func readOnlyTool(_ id: String) -> ToolDefinition {
+            ToolDefinition(
+                id: id, name: id, summary: "Echo.", executablePath: "/bin/echo", argumentPattern: ["{value}"],
+                parameters: [ToolParameter(name: "value", title: "Value", kind: .string, required: false)],
+                capability: .readOnly, timeoutSeconds: 2, outputByteLimit: 1024
+            )
+        }
+        let coordinator = OAuthCoordinator()
+        let server = LocalMCPServer(
+            instanceID: "test-instance",
+            tools: [readOnlyTool("notes_search"), readOnlyTool("setapp_install")],
+            appAccess: { access.access(for: $0) },
+            authCoordinator: coordinator,
+            toolExecutor: FakeToolExecutor()
+        )
+        let port = try server.start()
+        defer { server.stop() }
+        let base = try #require(URL(string: "http://127.0.0.1:\(port)"))
+        try await waitForServerReady(base: base)
+        let endpoint = base.appendingPathComponent("mcp/test-instance")
+
+        let admin = try dynamicOAuthTestClient(coordinator: coordinator, baseURL: base, endpoint: endpoint, mode: .legacy())
+        let adminTrustID = try #require(coordinator.connectedClientSnapshot().first?.trustID)
+        let worker = try dynamicOAuthTestClient(coordinator: coordinator, baseURL: base, endpoint: endpoint, mode: .legacy())
+        let workerTrustID = try #require(coordinator.connectedClientSnapshot().map(\.trustID).first { $0 != adminTrustID })
+        access.update(workerTrustID) { $0.setTool("setapp_install", visible: false) }
+
+        func listed(_ client: MCPTestClient) async throws -> [String] {
+            let tools = try #require(try await client.send(method: "tools/list").result?["tools"] as? [[String: Any]])
+            return tools.compactMap { $0["name"] as? String }.sorted()
+        }
+        func call(_ client: MCPTestClient) async throws -> MCPTestHTTPResponse {
+            try await client.send(method: "tools/call", params: ["name": "setapp_install", "arguments": ["value": "ran"]])
+        }
+
+        #expect(try await listed(admin) == ["notes_search", "setapp_install"])
+        #expect(try await listed(worker) == ["notes_search"])
+
+        let adminRun = try await call(admin)
+        #expect(String(decoding: adminRun.data, as: UTF8.self).contains("echo:ran"))
+        let workerRun = try await call(worker)
+        let refused = workerRun.error != nil || workerRun.result?["isError"] as? Bool == true
+        #expect(refused, "\(workerRun.json)")
+        #expect(!String(decoding: workerRun.data, as: UTF8.self).contains("echo:ran"))
     }
 
     @Test func toolsListReflectsRuntimeUpdatesWithoutRestart() async throws {
@@ -6525,7 +6579,7 @@ struct ResultCardPreferenceTests {
 
     @Test func savedChoiceDecidesUILinkageWhileResultsStayTheSame() async throws {
         let suiteName = "ResultCardPreferenceTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         // Nothing saved yet: a fresh install shows no cards.
         let cards = CurrentResultCards(ResultCardPreferences(userDefaults: defaults))

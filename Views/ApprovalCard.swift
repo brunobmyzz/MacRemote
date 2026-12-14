@@ -47,6 +47,14 @@ struct ApprovalCard: View {
     /// Audit hook — hosts write the log line for every copy (parity CC-2).
     var onCopyDetail: ((KeyValueRow) -> Void)? = nil
     var expandAll: Binding<DetailsExpandAll>? = nil
+    /// What MacRemote calls the app (SPEC D96): its nickname when it has
+    /// one. Nil uses the name the request carried.
+    var clientName: String? = nil
+    /// A connection request's Name and Can See choices (SPEC D96). Nil
+    /// hides them, as in onboarding's demo.
+    var newAppSetup: Binding<NewAppSetup>? = nil
+    /// The apps a new one can copy what it sees from.
+    var otherApps: [ConnectedClient] = []
 
     @State private var isConfirmingAlwaysAllow = false
 
@@ -263,6 +271,9 @@ struct ApprovalCard: View {
                         .machineText(TypeRamp.machineCaption)
                 }
             }
+            if let newAppSetup, phase == .pending {
+                NewAppSetupForm(setup: newAppSetup, requestedName: request.clientName, otherApps: otherApps)
+            }
         }
     }
 
@@ -398,7 +409,7 @@ struct ApprovalCard: View {
     // MARK: - Derived facts
 
     private var clientDisplayName: String {
-        interrupt.clientName ?? "An app"
+        clientName ?? interrupt.clientName ?? "An app"
     }
 
     /// Only a connection request carries a redirect. A running tool call has
@@ -532,5 +543,44 @@ struct NotificationOfferRow: View {
         }
         .padding(Space.s3)
         .background(.quaternary.opacity(0.4), in: AppShape.card)
+    }
+}
+
+/// Name and Can See for an app asking to connect (SPEC D96). Applied when
+/// the owner approves; denying drops them.
+struct NewAppSetupForm: View {
+    @Binding var setup: NewAppSetup
+    let requestedName: String
+    let otherApps: [ConnectedClient]
+
+    var body: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Space.s3, verticalSpacing: Space.s2) {
+            GridRow {
+                Text("Name")
+                    .font(TypeRamp.rowDetail)
+                    .foregroundStyle(.secondary)
+                TextField(requestedName, text: $setup.nickname)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 240)
+            }
+            GridRow {
+                Text("Gets")
+                    .font(TypeRamp.rowDetail)
+                    .foregroundStyle(.secondary)
+                Picker("Gets", selection: $setup.start) {
+                    Text("Items shared with all apps").tag(NewAppSetup.Start.everything)
+                    Text("Nothing until I share with it").tag(NewAppSetup.Start.onlyChosen)
+                    if !otherApps.isEmpty {
+                        Section("The same as") {
+                            ForEach(otherApps) { app in
+                                Text(app.displayName).tag(NewAppSetup.Start.sameAs(app.trustID))
+                            }
+                        }
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
     }
 }

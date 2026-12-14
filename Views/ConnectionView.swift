@@ -72,7 +72,6 @@ struct ConnectionView: View {
         .navigationSubtitle(subtitle)
         .toolbar {
             ToolbarItemGroup {
-                serverToggleButton
                 Button("Copy URL", systemImage: "doc.on.doc") {
                     appModel.copyPublicURL()
                 }
@@ -184,17 +183,13 @@ struct ConnectionView: View {
         }
     }
 
+    /// One caption under the public URL: which kind of address it is. Where
+    /// the traffic goes lives in the Address card's "Why Cloudflare" popover.
     private func publicCaptions(_ baseURL: URL) -> [String] {
-        var lines: [String] = []
         if let deployment = appModel.lastCloudflareDeployment, baseURL.host() == deployment.hostname {
-            lines.append("Cloudflare Tunnel · Your Domain · stable address")
-        } else {
-            lines.append("Cloudflare Tunnel · Instant Link · changes when you go public again")
+            return ["Your Domain · stable address"]
         }
-        if let localURL = appModel.localServerURL, let host = localURL.host(), let port = localURL.port {
-            lines.append("Forwards only to MacRemote's local server (\(host):\(port))")
-        }
-        return lines
+        return ["Instant Link · changes each time you go public"]
     }
 
     private var heroActions: ConnectionHeroActions {
@@ -253,24 +248,6 @@ struct ConnectionView: View {
         return line
     }
 
-    @ViewBuilder
-    private var serverToggleButton: some View {
-        if appModel.serverStatus.isRunning {
-            Button("Stop Server", systemImage: "stop.fill") {
-                appModel.stopLocalServer()
-            }
-            .help("Stop the local server")
-        } else {
-            Button("Start Server", systemImage: "play.fill") {
-                appModel.startLocalServer()
-            }
-            .disabled(appModel.serverStatus == .starting || appModel.toolExposureSummary.total == 0)
-            .help(appModel.toolExposureSummary.total == 0
-                  ? "Share at least one tool before starting the local server."
-                  : "Start the local server")
-        }
-    }
-
     // Canonical rewrite #1 with live counts (GUIDELINES §4.4).
     private var goPublicMessage: String {
         appModel.goPublicConfirmationMessage
@@ -287,7 +264,7 @@ struct ConnectionView: View {
             }
             factSeparator
             factButton(count: summary.readOnly, label: "read-only") {
-                appModel.selection = .tools
+                appModel.requestReadOnlyTools()
             }
             factSeparator
             AskFirstFact(count: summary.gatedToolCount, names: summary.nonReadOnlyToolNames)

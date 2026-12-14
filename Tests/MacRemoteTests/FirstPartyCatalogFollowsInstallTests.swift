@@ -1463,7 +1463,7 @@ private struct Fixture {
         try FileManager.default.createDirectory(at: localBin, withIntermediateDirectories: true)
         storeURL = root.appendingPathComponent("tools.json")
         suiteName = "FirstPartyCatalogFollowsInstallTests.\(UUID().uuidString)"
-        defaults = try #require(SaveOrderDefaults(suiteName: suiteName))
+        defaults = try #require(SaveOrderDefaults(suiteName: TestDefaults.path(suiteName)))
         defaults.removePersistentDomain(forName: suiteName)
     }
 
@@ -1725,4 +1725,40 @@ private struct Fixture {
         print(json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}), flush=True)
 
     """
+}
+
+extension FirstPartyCatalogFollowsInstallTests {
+    /// A bridged tool that moves from a suffixed id to its plain id keeps the
+    /// apps the owner chose for it (D96, D99), as it keeps its Shared choice.
+    @MainActor
+    @Test("A tool that moves to its plain id keeps the apps it was shared with")
+    func aMovedToolKeepsItsApps() async throws {
+        let fixture = try Fixture()
+        defer { fixture.tearDown() }
+        let remctl = try fixture.installServer("remctl", tools: [
+            ("today", "ro"), ("search", "ro"), ("upcoming", "ro"), ("run", "destructive")
+        ])
+        let legacy = Self.legacyRemTools(executable: remctl.path).filter {
+            ["remctl_today", "remctl_search", "remctl_run"].contains($0.id)
+        }
+        let bridged = try await fixture.saveFamilyImportedBesideLegacyTools(FirstPartyMCPProviderCatalog.remCTL, legacy: legacy)
+        let today = try #require(bridged.first { $0.mcpStdioBridge?.toolName == "today" })
+        #expect(today.id != "remctl_today")
+        let model = fixture.makeModel()
+        connectClient(model)
+        let worker = try #require(model.connectedClients.first)
+        let admin = ConnectedClient(id: "admin", trustID: "trust-admin", name: "Admin", redirectURIs: [],
+            issuer: nil, resource: nil, scopes: ["mcp"], createdAt: .now, lastAuthorizedAt: .now,
+            activeAccessTokens: 1, activeRefreshTokens: 1)
+        model.connectedClients.append(admin)
+        #expect(model.share([today], with: .selected([admin.trustID])).isEmpty)
+
+        await fixture.refresh(model)
+
+        let moved = try #require(model.tool(id: "remctl_today"))
+        #expect(moved.mcpStdioBridge?.toolName == "today")
+        #expect(model.appSharing(moved, with: admin))
+        #expect(!model.appSharing(moved, with: worker))
+        #expect(!model.accessForNewApps.seesTool(moved.id))
+    }
 }

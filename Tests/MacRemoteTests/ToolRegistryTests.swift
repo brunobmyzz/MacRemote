@@ -1061,7 +1061,7 @@ struct ToolRegistryTests {
     @MainActor
     @Test func appModelBulkPresetInstallSkipsMixedCollisionsAndTreatsAllExistingAsNoOp() throws {
         let suiteName = "MacRemoteTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let temporaryDirectory = FileManager.default.temporaryDirectory
@@ -1380,7 +1380,7 @@ struct ToolRegistryTests {
 
     @Test func clientToolPermissionStoreUsesStableTrustIDAcrossClientIDChurn() throws {
         let suiteName = "MacRemoteTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = ClientToolPermissionStore(userDefaults: defaults)
         let tool = ToolDefinition(

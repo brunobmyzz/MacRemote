@@ -952,7 +952,7 @@ private func makeMCPDiscoveryContext(
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
 
     let suiteName = "MacRemoteAutomaticDiscoveryTests.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suiteName) else {
+    guard let defaults = TestDefaults.suite(suiteName) else {
         throw NSError(domain: "AutomaticDiscoveryTests", code: 1)
     }
     defaults.removePersistentDomain(forName: suiteName)
@@ -1009,7 +1009,7 @@ private func makeCLIFreshnessContext() throws -> CLIFreshnessContext {
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
 
     let suiteName = "MacRemoteCLIFreshnessTests.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suiteName) else {
+    guard let defaults = TestDefaults.suite(suiteName) else {
         throw NSError(domain: "AutomaticDiscoveryTests", code: 2)
     }
     defaults.removePersistentDomain(forName: suiteName)

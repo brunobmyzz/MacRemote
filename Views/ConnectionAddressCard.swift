@@ -18,7 +18,7 @@ enum AddressMode: String, CaseIterable, Identifiable {
 
     var welcomeSymbol: String {
         switch self {
-        case .instantLink: "sparkles"
+        case .instantLink: "bolt"
         case .yourDomain: "globe"
         }
     }
@@ -56,7 +56,7 @@ private func addressSummaryLine(appModel: AppModel, mode: AddressMode) -> String
         if base.host() == appModel.lastCloudflareDeployment?.hostname {
             return "Your Domain · \(base.host() ?? base.absoluteString) · Deployed ✓"
         }
-        return "Instant Link · \(base.host() ?? base.absoluteString) · changes when you go public again"
+        return "Instant Link · \(base.host() ?? base.absoluteString)"
     }
     switch appModel.cloudflareCustomDomainState {
     case .deployed(let hostname):
@@ -128,9 +128,7 @@ struct ConnectionAddressCard: View {
                     }
                     modeRadios
                     whyCloudflareRow
-                    if mode == .instantLink {
-                        instantLinkDetail
-                    } else {
+                    if mode == .yourDomain {
                         yourDomainForm
                     }
                 }
@@ -144,11 +142,6 @@ struct ConnectionAddressCard: View {
         addressSummaryLine(appModel: appModel, mode: mode)
     }
 
-    private func isRunningYourDomain(_ base: URL) -> Bool {
-        guard let deployment = appModel.lastCloudflareDeployment else { return false }
-        return base.host() == deployment.hostname
-    }
-
     // MARK: cloudflared-missing banner (D44 managed helper, DA-11/TU-7 Check Again)
 
     private var unavailableBanner: some View {
@@ -160,9 +153,7 @@ struct ConnectionAddressCard: View {
             }
             CloudflaredHelperSetup(disclosureID: "address.cloudflaredHelper")
         }
-        .padding(Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.4), in: AppShape.mono)
     }
 
     private var needsHelperAttention: Bool {
@@ -229,17 +220,6 @@ struct ConnectionAddressCard: View {
         }
     }
 
-    // MARK: Instant Link
-
-    @ViewBuilder
-    private var instantLinkDetail: some View {
-        if case .running(let base) = appModel.tunnelStatus, !isRunningYourDomain(base) {
-            Text("This address changes when you go public again.")
-                .font(TypeRamp.truthNote)
-                .foregroundStyle(.secondary)
-        }
-    }
-
     // MARK: Your Domain form (TU-11…TU-21)
 
     private var yourDomainForm: some View {
@@ -270,7 +250,6 @@ struct ConnectionAddressCard: View {
                     appModel.refreshCloudflareDomains()
                 }
                 .disabled(!appModel.canLoadCloudflareDomains)
-                .help(loadDomainsHelp)
 
                 if appModel.cloudflareCustomDomainState.isWorking {
                     ProgressView()
@@ -308,7 +287,7 @@ struct ConnectionAddressCard: View {
                 }
             }
 
-            LabeledContent("3. Choose a domain") {
+            LabeledContent("Domain") {
                 Picker("Domain", selection: $appModel.cloudflareDraft.selectedZoneID) {
                     Text("Choose a domain").tag(String?.none)
                     ForEach(appModel.cloudflareZones) { zone in
@@ -319,7 +298,7 @@ struct ConnectionAddressCard: View {
                 .frame(maxWidth: 280, alignment: .leading)
             }
 
-            LabeledContent("4. Choose a subdomain") {
+            LabeledContent("Subdomain") {
                 TextField("macremote", text: $appModel.cloudflareDraft.subdomain)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 280, alignment: .leading)
@@ -351,7 +330,7 @@ struct ConnectionAddressCard: View {
                 deployHintRow
             }
 
-            Text("5. Deploy")
+            Text("3. Deploy")
                 .font(TypeRamp.cardTitle)
             Button("Deploy Your Domain") {
                 hasAttemptedDeploy = true
@@ -408,13 +387,8 @@ struct ConnectionAddressCard: View {
                 ],
                 id: \.self
             ) { requirement in
-                HStack(spacing: Space.s2) {
-                    Image(systemName: "checkmark.circle")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text(requirement)
-                        .font(.callout)
-                }
+                Text(requirement)
+                    .font(.callout)
             }
             Text("Create the token in the Cloudflare dashboard, scoped to the selected domain.")
                 .font(TypeRamp.truthNote)
@@ -430,7 +404,7 @@ struct ConnectionAddressCard: View {
                 rows: [
                     KeyValueRow("Hostname", deployment.hostname),
                     KeyValueRow("Tunnel", deployment.tunnelName),
-                    KeyValueRow("Sign-in", appModel.connectorAuthMode.protectionTitle)
+                    KeyValueRow("Sign-in", appModel.connectorAuthMode.protectionTitle, isMachine: false)
                 ],
                 onCopy: { row in
                     appModel.appendLog(level: .info, "Copied \(row.label) from the last deploy.")

@@ -179,6 +179,9 @@ final class LocalMCPServer: @unchecked Sendable {
     /// Returns the skills the owner shares (SPEC D84). Asked once per Skills
     /// request, from any thread.
     typealias SkillCatalogProvider = @Sendable () -> ServedSkillCatalog
+    /// Which shared tools and skills one app sees (SPEC D96), by trust ID.
+    /// Asked once per request, from any thread.
+    typealias AppAccessProvider = @Sendable (String) -> AppAccess
 
     private static let modernProtocolVersion = "2026-07-28"
     private static let latestLegacyProtocolVersion = "2025-11-25"
@@ -248,6 +251,7 @@ final class LocalMCPServer: @unchecked Sendable {
     private let resultCardPreferences: ResultCardPreferencesProvider
     private let longRunningTools: LongRunningToolsProvider
     private let skillCatalog: SkillCatalogProvider
+    private let appAccess: AppAccessProvider
     private let authCoordinator: OAuthCoordinator
     private let legacyClientCapabilityStore = LegacyMCPClientCapabilityStore()
     private let clientSuppliedIconStore = MCPClientSuppliedIconStore()
@@ -272,6 +276,7 @@ final class LocalMCPServer: @unchecked Sendable {
         resultCardPreferences: @escaping ResultCardPreferencesProvider = { .everyTool },
         longRunningTools: @escaping LongRunningToolsProvider = { [] },
         skillCatalog: @escaping SkillCatalogProvider = { .builtInOnly },
+        appAccess: @escaping AppAccessProvider = { _ in .everything },
         authCoordinator: OAuthCoordinator,
         toolCallApprovalCoordinator: ToolCallApprovalCoordinator? = nil,
         toolExecutor: any ToolExecuting,
@@ -290,6 +295,7 @@ final class LocalMCPServer: @unchecked Sendable {
         self.resultCardPreferences = resultCardPreferences
         self.longRunningTools = longRunningTools
         self.skillCatalog = skillCatalog
+        self.appAccess = appAccess
         self.authCoordinator = authCoordinator
         self.toolCallApprovalCoordinator = toolCallApprovalCoordinator
         self.toolExecutor = toolExecutor
@@ -310,6 +316,7 @@ final class LocalMCPServer: @unchecked Sendable {
         resultCardPreferences: @escaping ResultCardPreferencesProvider = { .everyTool },
         longRunningTools: @escaping LongRunningToolsProvider = { [] },
         skillCatalog: @escaping SkillCatalogProvider = { .builtInOnly },
+        appAccess: @escaping AppAccessProvider = { _ in .everything },
         authCoordinator: OAuthCoordinator,
         toolCallApprovalCoordinator: ToolCallApprovalCoordinator? = nil,
         toolExecutor: any ToolExecuting,
@@ -328,6 +335,7 @@ final class LocalMCPServer: @unchecked Sendable {
         self.resultCardPreferences = resultCardPreferences
         self.longRunningTools = longRunningTools
         self.skillCatalog = skillCatalog
+        self.appAccess = appAccess
         self.authCoordinator = authCoordinator
         self.toolCallApprovalCoordinator = toolCallApprovalCoordinator
         self.toolExecutor = toolExecutor
@@ -1534,7 +1542,36 @@ final class LocalMCPServer: @unchecked Sendable {
         }
     }
 
+    /// Everything a request does, it does for the app that sent it: the
+    /// tools and skills it lists, reads, and runs are the ones that app sees
+    /// (SPEC D96).
     private func dispatchMCP(
+        id: Any?,
+        method: String,
+        message: [String: Any],
+        client: AuthenticatedClientContext,
+        base: String
+    ) async -> Data {
+        await AppAccessContext.$provider.withValue({ [appAccess] in appAccess(client.clientTrustID) }) {
+            await dispatchMCPRequest(id: id, method: method, message: message, client: client, base: base)
+        }
+    }
+
+    /// The owner's nickname for the app, else the name it sent. (A duplicate's
+    /// number lives in the app model, so server log lines can't show it.)
+    private func appName(_ client: AuthenticatedClientContext) -> String {
+        appAccess(client.clientTrustID).nickname ?? client.clientName
+    }
+
+    /// The shared tools the app behind the current request sees. Outside a
+    /// request, every shared tool.
+    private func servedTools() -> [ToolDefinition] {
+        let tools = toolProvider()
+        guard let access = AppAccessContext.current, !access.seesEverything else { return tools }
+        return tools.filter { access.seesTool($0.id) }
+    }
+
+    private func dispatchMCPRequest(
         id: Any?,
         method: String,
         message: [String: Any],
@@ -2279,7 +2316,7 @@ final class LocalMCPServer: @unchecked Sendable {
     private func uploadRefusal(id: Any?, params: [String: Any]) -> Data? {
         guard let context = Self.activeProtocolContext,
               let name = params["name"] as? String,
-              let tool = toolProvider().first(where: { $0.id == name }),
+              let tool = servedTools().first(where: { $0.id == name }),
               tool.nativeToolID == .fsUploadFile else {
             return nil
         }
@@ -2325,7 +2362,7 @@ final class LocalMCPServer: @unchecked Sendable {
         case .failure(let refusal):
             return toolExecutionError(tool: tool, reason: "unavailable", message: refusal.callToolMessage(tool: tool, arguments: [:]))
         case .success(let upload):
-            eventHandler?(.log(.info, "\(tool.name) is waiting for \(client.clientName) to send the file."))
+            eventHandler?(.log(.info, "\(tool.name) is waiting for \(appName(client)) to send the file."))
             return .result([
                 "resultType": "upload_required",
                 "uploads": [[
@@ -2364,7 +2401,7 @@ final class LocalMCPServer: @unchecked Sendable {
         case .invalid:
             return jsonRPCError(id: id, code: -32602, message: "Unknown, expired, or already used requestState.")
         case .notReady(let problem):
-            let tool = toolProvider().first { $0.id == name }
+            let tool = servedTools().first { $0.id == name }
             return toolCallResponse(id: id, answer: .result(toolExecutionError(tool: tool, reason: "invalid_argument", message: problem)))
         case .claimed(let bytes, let toolFingerprint):
             defer { fileUploads.finish(requestState: requestState) }
@@ -2426,7 +2463,7 @@ final class LocalMCPServer: @unchecked Sendable {
             return ToolCallHandoff()
         }
         if Self.declaresTasksExtension(context.clientCapabilities) {
-            guard let tool = toolProvider().first(where: { $0.id == name }) else { return ToolCallHandoff() }
+            guard let tool = servedTools().first(where: { $0.id == name }) else { return ToolCallHandoff() }
             return ToolCallHandoff(modes: modes, delivery: .task(taskPlacement(for: tool, client: client)))
         }
         return ToolCallHandoff(modes: modes, delivery: .requestState(
@@ -2458,7 +2495,7 @@ final class LocalMCPServer: @unchecked Sendable {
               Self.declaresTasksExtension(context.clientCapabilities),
               let params = message["params"] as? [String: Any],
               let name = params["name"] as? String,
-              let tool = toolProvider().first(where: { $0.id == name }),
+              let tool = servedTools().first(where: { $0.id == name }),
               // The upload request must come before any task (SPEC D83).
               tool.nativeToolID != .fsUploadFile else {
             return nil
@@ -2620,7 +2657,11 @@ final class LocalMCPServer: @unchecked Sendable {
         let rawArguments = params["arguments"] as? [String: Any] ?? [:]
         var arguments = rawArguments.compactMapValues(ToolArgumentValue.fromJSONObject)
 
-        let tools = toolProvider()
+        // Checked against the calling app itself, not the request context: a
+        // tool hidden from this app is refused as if it were not shared.
+        let available = toolProvider()
+        let access = appAccess(client.clientTrustID)
+        let tools = available.filter { access.seesTool($0.id) }
         var resolvedTool: ToolDefinition?
         do {
             guard let tool = tools.first(where: { $0.id == name }) else {
@@ -2679,7 +2720,7 @@ final class LocalMCPServer: @unchecked Sendable {
                         source: .alwaysAllowGrant,
                         grantStoreHit: true
                     )
-                    eventHandler?(.log(.info, "\(tool.name) allowed by \(client.clientName)'s client policy."))
+                    eventHandler?(.log(.info, "\(tool.name) allowed by \(appName(client))'s client policy."))
                 } else {
                     guard let toolCallApprovalCoordinator else {
                         approvalDecisionLog?.record(
@@ -2895,7 +2936,7 @@ final class LocalMCPServer: @unchecked Sendable {
         ]
         if requestAllowsWidgetCompatibility,
            let tool,
-           let uiMeta = resultUIMeta(for: tool, tools: toolProvider()) {
+           let uiMeta = resultUIMeta(for: tool, tools: servedTools()) {
             result["_meta"] = widgetLinkMetadata(merging: [
                 Self.resultUIMetaKey: uiMeta
             ])
@@ -3690,7 +3731,7 @@ final class LocalMCPServer: @unchecked Sendable {
     /// on modern requests only (SPEC D84). The catalog builds each answer.
     private func skillsReply(id: Any?, method: String, message: [String: Any]) -> Data {
         let params = message["params"] as? [String: Any] ?? [:]
-        switch skillCatalog().reply(method: method, params: params) {
+        switch skillCatalog().visible(to: AppAccessContext.current).reply(method: method, params: params) {
         case .success(let result):
             return jsonRPCResult(id: id, result: result)
         case .failure(let failure):
@@ -3988,7 +4029,7 @@ final class LocalMCPServer: @unchecked Sendable {
     private func catalogSnapshot(
         for suppliedTools: [ToolDefinition]? = nil
     ) -> CatalogSnapshot {
-        let supplied = suppliedTools ?? toolProvider()
+        let supplied = suppliedTools ?? servedTools()
         let isModern = Self.activeProtocolContext?.isModern == true
         let cards = resultCardPreferences()
         let key = CatalogSnapshotCache.Key(
@@ -4695,8 +4736,10 @@ struct CatalogSnapshot: @unchecked Sendable {
 /// Builds each tools/list catalog once. A descriptor depends only on the
 /// tools, the owner's card choice, and the client's protocol era and MCP Apps
 /// support, so those four values are the key; a change to any of them builds
-/// a fresh snapshot on the very next request. Comparing the tool arrays is
-/// cheap: the provider hands back the same stored array until it changes.
+/// a fresh snapshot on the very next request. The tools are the ones the
+/// calling app sees (SPEC D96), so apps that see different tools get
+/// different entries. An outdated entry is never matched again and leaves
+/// as newer ones arrive.
 private final class CatalogSnapshotCache: @unchecked Sendable {
     struct Key: Equatable {
         let tools: [ToolDefinition]
@@ -4705,9 +4748,9 @@ private final class CatalogSnapshotCache: @unchecked Sendable {
         let supportsStandardUI: Bool
     }
 
-    /// One entry per client shape seen recently (legacy, modern, with or
-    /// without MCP Apps).
-    private static let capacity = 4
+    /// Room for each client shape (legacy, modern, with or without MCP
+    /// Apps) times a handful of apps that see different tools.
+    private static let capacity = 16
     private let lock = NSLock()
     private var entries: [(key: Key, snapshot: CatalogSnapshot)] = []
 
@@ -4720,7 +4763,7 @@ private final class CatalogSnapshotCache: @unchecked Sendable {
         lock.unlock()
         let snapshot = build()
         lock.lock()
-        entries.removeAll { $0.key.isModern == key.isModern && $0.key.supportsStandardUI == key.supportsStandardUI }
+        entries.removeAll { $0.key == key }
         entries.append((key, snapshot))
         if entries.count > Self.capacity { entries.removeFirst() }
         lock.unlock()

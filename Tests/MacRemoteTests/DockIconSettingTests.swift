@@ -8,7 +8,7 @@ import Testing
 struct DockIconSettingTests {
     @Test func dockAndMenuBarIconsAreNeverBothOff() throws {
         let suite = "MacRemoteDockIconSettingTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ToolRegistryStore(fileURL: FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString).appendingPathComponent("tools.json"))

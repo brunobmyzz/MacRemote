@@ -29,7 +29,7 @@ enum ToolsSource: Hashable, RawRepresentable {
             case .federico: "person.crop.circle"
             case .otherCatalog: "square.stack.3d.up"
             case .added: "pencil.and.list.clipboard"
-            case .found: "sparkle.magnifyingglass"
+            case .found: "magnifyingglass"
             }
         }
     }
@@ -133,7 +133,16 @@ struct ToolsSourceColumn: View {
                     Button {
                         scanAction()
                     } label: {
-                        Label(isScanning ? "Scanning…" : "Scan This Mac", systemImage: "sparkle.magnifyingglass")
+                        Label {
+                            Text(isScanning ? "Scanning…" : "Scan This Mac")
+                        } icon: {
+                            if isScanning {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "magnifyingglass")
+                            }
+                        }
                     }
                     .disabled(isScanning)
                     .help("Find the MCP servers your Mac's AI apps already use")
@@ -219,26 +228,20 @@ struct MCPServerStatus: Equatable {
     /// The human sentence for the server page (what happened, what to do).
     let detail: String?
 
+    /// A chip only for a state that is an exception. Signed In and Ready to
+    /// Import are the normal states (the Sign Out item and the Import button
+    /// say them), and Signing In, Importing, and Checking show as a progress
+    /// line under the header.
     @MainActor @ViewBuilder
     var chip: some View {
         switch kind {
-        case .signedIn:
-            StateChip("Signed In", systemImage: "person.crop.circle.badge.checkmark", role: .ready)
         case .needsSignIn:
             StateChip("Sign-in Required", systemImage: "person.crop.circle.badge.exclamationmark", role: .attention)
-        case .signingIn:
-            StateChip("Signing In", systemImage: "person.crop.circle.badge.clock", role: .working)
-        case .importing:
-            StateChip("Importing", systemImage: "arrow.down.circle.dotted", role: .working)
-        case .checking:
-            StateChip("Checking", systemImage: "circle.dashed", role: .working)
         case .checkFailed:
             StateChip("Check Failed", systemImage: "exclamationmark.triangle.fill", role: .attention)
-        case .ready:
-            StateChip("Ready to Import", systemImage: "tray.and.arrow.down", role: .ready)
         case .viewOnly:
             StateChip("View Only", systemImage: "eye", role: .off)
-        case .unknown:
+        case .signedIn, .ready, .signingIn, .importing, .checking, .unknown:
             EmptyView()
         }
     }

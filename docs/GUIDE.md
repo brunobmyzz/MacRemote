@@ -77,12 +77,18 @@ another program has taken that port, deploy your domain again.
 ### Always-on Macs: back after a restart
 
 For a Mac that stays on with nobody at it, such as a Mac mini, **Settings ›
-General ▸ Startup** has two settings. Both start off.
+General ▸ Startup** has three settings. All start off.
 
 - **Open at login** opens MacRemote when you log in. After a restart, someone
   has to log in, or automatic login must be on. If macOS asks you to allow
   MacRemote first, the setting says so and **Open Login Items Settings** takes
   you there.
+- **Start the server at launch** starts the local server each time MacRemote
+  opens, once Welcome is finished, so apps on this Mac can connect right away.
+  If you share on your tailnet, that address comes back too; after a restart,
+  MacRemote keeps trying until Tailscale is running. If the server can't
+  start, for example because nothing is shared, MacRemote says why in Activity
+  and in a notification.
 - **Go public at launch** works only with a deployed Your Domain, never with an
   Instant Link. Turning it on shows the Go Public confirmation once. After
   that, each time MacRemote opens, it starts the local server and makes your
@@ -367,8 +373,27 @@ is the one exception; see [Connected Apps](#connected-apps).
 
 ### Sharing
 
-Only tools with **Share** turned on are visible to connected apps. A tool you
-make yourself starts **Shared**, even a Flexible Command, and so does a Fixed
+Each tool row says who gets the tool: **All Apps**, **Not Shared**, or the
+names of the apps you chose. Click it to choose:
+
+- **Not Shared**: no app sees the tool.
+- **All Apps**: every app you have connected, and every app you connect later.
+- **Selected Apps**: only the apps you check. Apps you connect later don't get
+  it.
+
+Nothing changes until you choose **Apply**, so a tool you share with one app
+never reaches the others, even for a moment. An app that doesn't get a tool
+doesn't see it in its list and can't call it, and taking a tool away from an
+app also turns off that app's Always Allow for it. Apps pick up a change the
+next time they reload MacRemote's tools; a call to a tool they no longer get
+is refused at once. An MCP server's header has the same button for all of its
+tools; when they have different choices, it shows **Mixed**.
+
+A tool you share without choosing apps, such as one added from the Library or
+with a new MCP server, goes to every app whose **Gets tools and skills you add
+later** box is checked on **Apps** (see [Managing apps](#managing-apps)).
+
+A tool you make yourself starts **Shared**, even a Flexible Command, and so does a Fixed
 Command preset from the Library. A Flexible Command added from the Library
 starts **Not Shared**. So do tools found by a scan and the built-in File
 Transfer and Skills tools. [Share more tools](../INSTALL.md#6-share-more-tools) has the
@@ -380,13 +405,14 @@ Shared and Activity says so. If MacRemote's preferences are missing, every
 saved tool starts Not Shared.
 
 To change several tools at once, Command-click or Shift-click them in **Tools**,
-or press Command-A to select them all. Right-click the selection to share, stop
-sharing, or remove them, or press Delete to remove them. MacRemote asks once
-before it removes them, and built-in tools stay. Only the selected tools you
-can see in the list change: one hidden by a filter, a search, or a collapsed
-section stays as it is. A section's **Share** menu has **Share All** and
-**Share None** for the whole section. Either way, the change is one step with
-one Activity line, and a tool that can't be shared says why on its row.
+or press Command-A to select them all. Right-click the selection and choose
+**Share With…** to pick who gets them, or remove them; Delete removes them too.
+Control-Command-S opens the sharing choices for one selected tool. MacRemote
+asks once before it removes tools, and built-in tools stay. Only the selected
+tools you can see in the list change: one hidden by a filter, a search, or a
+collapsed section stays as it is. A section's sharing button sets the whole
+section. Either way, the change is one step with one Activity line, and a tool
+that can't be shared says why on its row.
 
 Tools can be added while the local server is running. Connected apps may need
 to refresh their tool list.
@@ -654,7 +680,8 @@ knows, in four groups:
   a terminal, MacRemote adds a short note telling the assistant which MacRemote
   tools to use instead. The note names only tools you share.
 
-Each row has a **Share** switch. Every skill except **macremote** and the ones
+Each row has the same sharing button as a tool: **All Apps**, **Not
+Shared**, or the apps you chose. Every skill except **macremote** and the ones
 you create in MacRemote starts Not Shared, because a skill's text becomes
 instructions for the assistant. A row shows what apps actually get: a skill
 MacRemote can't share says why, and so does a shared skill apps don't get, for
@@ -827,23 +854,42 @@ requests waiting, 2 of them for any one app; an IPv6 address counts by its /64
 block. All apps together can have 16. When the list of apps that registered is
 full, a new sign-in drops the oldest app that never finished signing in.
 
+The request also lets you name the app and choose what it gets:
+
+- **Name**: a nickname, such as "Claude Code (writing)". Leave it empty to use
+  the name the app sent.
+- **Gets**: **Items shared with all apps** (the default), **Nothing until I
+  share with it**, or **The same as** an app you already connected.
+
 ### Managing apps
 
-An approved app appears under **Apps**. From there you can turn on **Always
+An approved app appears under **Apps**. Click its name to give it a
+nickname; MacRemote uses it everywhere, including approvals, Requests,
+notifications, and Activity. Leave it empty to go back to the name the app
+sent, which **Details** always shows. Apps that sent the same name and have no
+nickname are numbered, like "Claude Code 2".
+
+Each card says how many of your shared tools and skills the app gets. Its
+**Gets tools and skills you add later** checkbox decides whether the app gets
+tools and skills you share later without choosing apps: a tool from the
+Library, the tools of a new MCP server, or a skill you create. Choosing apps
+on a tool's or skill's page always wins. A shared tool the app doesn't get is
+marked **Not Shared With It**.
+
+From **Apps** you can also turn on **Always
 Allow** for a tool so that app's calls to it stop asking. The rule belongs to
 that one app and that exact tool. Changing what the tool can run, its
 capability, or its required permissions makes it ask again. Renaming it does
 not.
 
-Each app card shows one of three states:
+A card for a signed-in app has no label. Two states are marked:
 
-- **Active**: the app is signed in.
 - **Waiting to finish signing in**: you approved it and it has not finished
   yet.
 - **Sign-in expired**: it was approved once and its sign-in has lapsed.
 
 **Sign Out…** on a card removes that app's registration, sign-ins, waiting
-requests, and Always Allow rules, and reports what it removed. **Settings →
+requests, Always Allow rules, nickname, and sharing choices, and reports what it removed. **Settings →
 Security → Sign Out All Apps…** does the same for every app. A signed-out app
 can ask to connect again, and you approve it again.
 

@@ -174,7 +174,7 @@ struct ToolSecurityFingerprintTests {
 
     @Test func permissionStoreKeysGrantsToTrustIdentityAndCurrentFingerprint() throws {
         let suiteName = "MacRemoteTests.ToolSecurity.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         defaults.set(["ephemeral-client-id": ["echo_run"]], forKey: "MacRemote.clientToolPermissions")
@@ -201,7 +201,7 @@ struct ToolSecurityFingerprintTests {
 
     @Test func deletingGrantPreventsIdenticalSemanticToolFromInheritingIt() throws {
         let suiteName = "MacRemoteTests.ToolSecurity.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = ClientToolPermissionStore(userDefaults: defaults)
         let original = processTool(permissionEpoch: "generation-a")

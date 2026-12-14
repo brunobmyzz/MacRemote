@@ -28,7 +28,7 @@ the fastest setup.
 
 1. Open [MacRemote's releases on
    GitHub](https://github.com/viticci/MacRemote/releases) and download
-   `MacRemote-1.3.2-macos-universal2.zip` from the latest release.
+   `MacRemote-1.4-macos-universal2.zip` from the latest release.
 2. Double-click the ZIP. **MacRemote** appears next to it.
 3. Drag **MacRemote** into your Applications folder.
 4. Open Applications and double-click **MacRemote**.
@@ -80,8 +80,8 @@ MacRemote opens with a Welcome window.
 
 Current Date is optional; MacRemote never adds it unless you select it. If you
 skip this step, open **Tools**, choose **Add from Library…**, add a tool, and
-check that its **Share** switch is on before you start the connection. Apps
-can see only tools with **Share** turned on.
+check that its row says **All Apps** before you start the connection. Apps
+can see only tools that are shared with them.
 
 If you use Federico's command-line apps, MacRemote finds them. See [Federico
 Viticci tools](docs/FEDERICO_CLI_TOOLS.md).
@@ -268,10 +268,11 @@ link stop when MacRemote quits.
 ### 6. Share more tools
 
 Open **Tools** to add more tools: from the Library, from a scan of this Mac, by
-hand, or from an MCP server you add with **Add MCP Server…**. Review every **Share** toggle before you connect an app.
+hand, or from an MCP server you add with **Add MCP Server…**. Review what each tool is shared with before you connect an app.
 
-Apps see tools whose **Share** switch is on. Some tools start Shared and some
-do not:
+Each tool row says who gets it: **All Apps**, **Not Shared**, or the names of
+the apps you chose. Click it to change that; see
+[Sharing](docs/GUIDE.md#sharing). Some tools start Shared and some do not:
 
 - **Start Shared:** tools you make yourself with **New Tool…**, the Library's
   **Custom** tab, or **Duplicate**, including a Flexible Command you make this
@@ -502,7 +503,7 @@ script/package_release.sh --local-signing --allow-dirty
 
 ## Publication status
 
-MacRemote 1.3 is a public release: a Developer ID signed and notarized app,
+MacRemote 1.4 is a public release: a Developer ID signed and notarized app,
 published on GitHub, under the [MIT License](LICENSE).
 
 It is not listed in the ChatGPT or Claude directories, and it has not been

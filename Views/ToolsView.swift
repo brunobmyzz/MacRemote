@@ -3,6 +3,9 @@ import SwiftUI
 // MARK: - Shared Tools-surface vocabulary
 
 extension ToolCategory {
+    /// A monochrome glyph, drawn `.secondary` with no tile wherever a
+    /// category shows: color on a row is kept for state (Asks First,
+    /// Destructive), never for a category.
     var iconSystemImage: String {
         switch self {
         case .reminders: "checklist"
@@ -17,27 +20,8 @@ extension ToolCategory {
         case .imageProcessing: "photo"
         case .text: "text.alignleft"
         case .developer: "chevron.left.forwardslash.chevron.right"
-        case .ai: "apple.intelligence"
+        case .ai: "brain"
         case .iphone: "iphone"
-        }
-    }
-
-    var iconTint: Color {
-        switch self {
-        case .reminders: .blue
-        case .notes: .yellow
-        case .mail: .blue
-        case .habits: .mint
-        case .podcasts: .purple
-        case .music: .pink
-        case .readLater: .blue
-        case .filesystem: .orange
-        case .utilities: .green
-        case .imageProcessing: .pink
-        case .text: .indigo
-        case .developer: .teal
-        case .ai: .cyan
-        case .iphone: .indigo
         }
     }
 }
@@ -62,6 +46,32 @@ extension ToolDefinition {
         if isMCPBridge { return "Imported" }
         if isNativeExecution { return "Native" }
         return isGenericCLIAdapter ? ToolAdapterMode.cliAdapter.displayTitle : ToolAdapterMode.commandTemplate.displayTitle
+    }
+}
+
+/// The one risk chip a Tools row shows. Chips mark exceptions, so a tool
+/// that runs without asking shows none. Asks First follows
+/// `asksBeforeRunning`, never `capability` alone: a Read-only Flexible
+/// Command still asks before it runs.
+enum ToolRowRisk: Equatable {
+    case asksFirst
+    case destructive
+
+    init?(_ tool: ToolDefinition) {
+        if tool.capability == .destructive {
+            self = .destructive
+        } else if tool.asksBeforeRunning {
+            self = .asksFirst
+        } else {
+            return nil
+        }
+    }
+
+    @MainActor var chip: StateChip {
+        switch self {
+        case .asksFirst: StateChip.asksFirst
+        case .destructive: StateChip(capability: .destructive)
+        }
     }
 }
 
@@ -285,10 +295,11 @@ private struct ServerRemovalRequest: Identifiable {
 /// server is one click away instead of a scroll to the bottom.
 struct ToolsView: View {
     @Environment(AppModel.self) private var appModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Standard Mac multi-selection (D92); `selectionTarget` says what it acts on.
     @State private var selectedToolIDs: Set<String> = []
+    @State private var compactSharing = false
+    @State private var sharingSelection: [ToolDefinition] = []
     @AppStorage("MacRemote.tools.source") private var storedSource = ToolsSource.all.rawValue
     @AppStorage("MacRemote.tools.groupBy.v2") private var groupBy: ToolsGroupBy = .category
     @State private var filter: ToolsFilter = .all
@@ -320,7 +331,7 @@ struct ToolsView: View {
     private var toolsChrome: some View {
         content
             .navigationTitle("Tools")
-            .navigationSubtitle("\(sharedCount) shared of \(appModel.allTools.count)")
+            .navigationSubtitle("\(sharedCount) of \(appModel.allTools.count) shared")
             .searchable(text: $searchText, prompt: "Search tools")
             .searchFocused($isSearchFocused)
             .toolbar { toolbarContent }
@@ -340,11 +351,19 @@ struct ToolsView: View {
                     onTest: { testingTool = $0 },
                     onDuplicate: { duplicate($0) },
                     onRemove: { toolPendingRemoval = $0 },
-                    onShareSelection: { shareSelection($0) },
+                    onShareSelection: { sharingSelection = target.several ?? [] },
                     onRemoveSelection: { removeSelection() },
                     requestedTab: $inspectorTabRequest
                 )
                 .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
+            }
+            .sheet(isPresented: Binding(get: { !sharingSelection.isEmpty }, set: { if !$0 { sharingSelection = [] } })) {
+                let tools = sharingSelection
+                SharingPicker(name: tools.count == 1 ? tools[0].name : "\(tools.count) Tools",
+                              audience: appModel.audience(for: tools), tools: tools) { choice in
+                    recordSharingResult(appModel.share(tools, with: choice), tools: tools)
+                    sharingSelection = []
+                }
             }
             .sheet(isPresented: $isLibraryPresented) {
                 ToolLibrarySheet(initialTab: libraryInitialTab)
@@ -534,7 +553,7 @@ struct ToolsView: View {
                 systemImage: "square.grid.2x2",
                 tint: .secondary,
                 title: "All Tools",
-                subtitle: "\(sharedCount) of \(appModel.allTools.count) shared · \(processTools.count) command-line · \(bridgeTools.count) from MCP servers"
+                subtitle: "\(processTools.count) command-line · \(bridgeTools.count) from MCP servers"
             ) {
                 EmptyView()
             } detail: {
@@ -560,19 +579,14 @@ struct ToolsView: View {
                 EmptyView()
             } actions: {
                 if group == .found {
-                    Button("Scan for Command-Line Tools…", systemImage: "sparkle.magnifyingglass") { openCommandLineToolsTab() }
+                    Button("Scan for Command-Line Tools…", systemImage: "magnifyingglass") { openCommandLineToolsTab() }
                 }
                 if group == .added {
                     Button("New Tool…", systemImage: "plus") { beginNewTool() }
                 }
-                Menu {
-                    Button("Share All") { setShared(true, for: tools, errorKey: "group.\(group.rawValue)") }
-                    Button("Share None") { setShared(false, for: tools, errorKey: "group.\(group.rawValue)") }
-                } label: {
-                    Text("Share")
+                ToolSharingButton(name: group.title, tools: tools) { failures in
+                    recordSharingResult(failures, tools: tools, key: "group.\(group.rawValue)")
                 }
-                .fixedSize()
-                .help("Share or stop sharing every tool in \(group.title)")
             } notes: {
                 if let groupError = rowErrors["group.\(group.rawValue)"] {
                     ErrorRow(message: groupError)
@@ -595,14 +609,15 @@ struct ToolsView: View {
             } actions: {
                 Button("Add MCP Server…", systemImage: "plus") { isAddingMCPServer = true }
                     .help("Add a server that runs on this Mac, by its command or address")
+                // The scan progress row below the header spins while this
+                // is off.
                 Button(
                     appModel.localMCPScanState.isScanning ? "Scanning…" : "Scan This Mac",
-                    systemImage: "sparkle.magnifyingglass"
+                    systemImage: "magnifyingglass"
                 ) {
                     appModel.scanLocalMCPServers()
                 }
                 .disabled(appModel.localMCPScanState.isScanning)
-                .symbolEffect(.pulse, isActive: appModel.localMCPScanState.isScanning && !reduceMotion)
             } notes: {
                 EmptyView()
             }
@@ -611,20 +626,15 @@ struct ToolsView: View {
             if let family = page.families.first(where: { $0.id == identity }) {
                 ImportedServerHeader(
                     server: family.header,
+                    tools: family.tools,
                     status: status(for: family.header),
                     error: rowErrors["server.\(identity)"]
                         ?? family.header.candidate.flatMap { rowErrors["remove.\($0.id)"] }
                         ?? importError(for: family.header.candidate?.id)
                         ?? signInError(for: family.header.candidate?.id),
-                    shareAllBinding: Binding(
-                        get: { family.header.sharedCount > 0 },
-                        set: { enabled in
-                            rowErrors["server.\(identity)"] = appModel.setLocalMCPBridgeServerEnabled(
-                                bridgeIdentity: identity,
-                                enabled: enabled
-                            )
-                        }
-                    ),
+                    onSharingResult: { failures in
+                        recordSharingResult(failures, tools: family.tools, key: "server.\(identity)")
+                    },
                     signInAction: {
                         if let candidate = family.header.candidate {
                             signIn(candidateID: candidate.id)
@@ -693,7 +703,7 @@ struct ToolsView: View {
         }
         let signedIn = appModel.isMCPServerSignedIn(serverURL: server.serverURL)
         if candidate?.needsSignIn == true || (server.usesUpstreamOAuth && !signedIn) {
-            return MCPServerStatus(kind: .needsSignIn, detail: Self.signInDetail(serverName: server.name))
+            return MCPServerStatus(kind: .needsSignIn, detail: Self.signInDetail)
         }
         if let error = candidate?.probeError {
             return MCPServerStatus(kind: .checkFailed, detail: "Check failed: \(error)")
@@ -715,7 +725,7 @@ struct ToolsView: View {
             return MCPServerStatus(kind: .checking, detail: nil)
         }
         if candidate.needsSignIn {
-            return MCPServerStatus(kind: .needsSignIn, detail: Self.signInDetail(serverName: candidate.displayName))
+            return MCPServerStatus(kind: .needsSignIn, detail: Self.signInDetail)
         }
         if let error = candidate.probeError {
             return MCPServerStatus(kind: .checkFailed, detail: "Check failed: \(error)")
@@ -726,9 +736,7 @@ struct ToolsView: View {
         return MCPServerStatus(kind: .ready, detail: nil)
     }
 
-    private static func signInDetail(serverName: String) -> String {
-        "Sign in to use this server's tools. Your browser opens \(serverName)'s approval page, and MacRemote keeps the sign-in in your Keychain."
-    }
+    private static let signInDetail = "Sign in to use these tools."
 
     // MARK: Source column rows
 
@@ -829,6 +837,8 @@ struct ToolsView: View {
                             .foregroundStyle(.secondary)
                             .countText()
                     }
+                } footer: {
+                    FirstPartyProviderRow.provenanceNote
                 }
             }
 
@@ -840,6 +850,9 @@ struct ToolsView: View {
         // must match the drawn tool row, or the list jumps (ListMetrics).
         .environment(\.defaultMinListRowHeight, ListMetrics.toolRowHeight)
         .scrollEdgeEffectStyle(.soft, for: .top)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: {
+            compactSharing = $0
+        }
         .onDeleteCommand {
             removeSelection()
         }
@@ -919,13 +932,15 @@ struct ToolsView: View {
                     .keyboardShortcut("l", modifiers: [.command, .option])
                     .disabled(appModel.cliScanState.isScanning)
             } label: {
-                Label(
-                    isAnyScanRunning ? "Scanning…" : "Scan This Mac",
-                    systemImage: "sparkle.magnifyingglass"
-                )
-                .symbolEffect(.pulse, isActive: isAnyScanRunning && !reduceMotion)
+                Label(isAnyScanRunning ? "Scanning…" : "Scan This Mac", systemImage: "magnifyingglass")
             }
             .help("Scan this Mac for MCP servers or command-line tools")
+
+            if isAnyScanRunning {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Scanning")
+            }
         }
 
         ToolbarSpacer(.fixed)
@@ -941,9 +956,6 @@ struct ToolsView: View {
                 Button("New Tool…") { beginNewTool() }
                 Button("Add from Library…") { openLibrary(at: .bundles) }
                 Button("Add MCP Server…") { isAddingMCPServer = true }
-                Divider()
-                Button("Scan for MCP Servers") { appModel.scanLocalMCPServers() }
-                Button("Scan for Command-Line Tools…") { openCommandLineToolsTab() }
             } label: {
                 Label("Add", systemImage: "plus")
             }
@@ -1228,10 +1240,7 @@ struct ToolsView: View {
 
             if let server = section.server {
                 if showsCounts {
-                    if server.sharedCount > 0 && server.sharedCount < server.totalCount {
-                        StateChip("Partially Shared", tint: .orange)
-                    }
-                    Text("\(server.sharedCount)/\(server.totalCount) shared")
+                    Text("\(server.sharedCount) of \(server.totalCount) shared")
                         .font(TypeRamp.rowDetail)
                         .foregroundStyle(.secondary)
                         .countText()
@@ -1254,18 +1263,9 @@ struct ToolsView: View {
                         .fixedSize()
                 }
 
-                Menu {
-                    Button("Share All") { setShared(true, for: section.tools, errorKey: section.id) }
-                    Button("Share None") { setShared(false, for: section.tools, errorKey: section.id) }
-                } label: {
-                    Text("Share")
+                ToolSharingButton(name: section.title, tools: section.tools, compact: true) { failures in
+                    recordSharingResult(failures, tools: section.tools, key: section.id)
                 }
-                .fixedSize()
-                // Small, like the server sections' Open button: a regular
-                // menu drew the header 4 pt taller than the height the list
-                // estimates for headers it has not drawn, so it jumped.
-                .controlSize(.small)
-                .help("Share or stop sharing every tool in \(section.title)")
             }
         }
     }
@@ -1291,7 +1291,8 @@ struct ToolsView: View {
                 tool: tool,
                 isShared: appModel.isToolExposed(tool),
                 error: rowErrors[tool.id],
-                shareBinding: shareBinding(for: tool)
+                compactSharing: compactSharing,
+                onSharingResult: { rowErrors[tool.id] = $0[tool.id] }
             )
 
             if missingExecutableToolIDs.contains(tool.id) {
@@ -1310,7 +1311,7 @@ struct ToolsView: View {
             if let menuSelection, selectedToolIDs.contains(tool.id) {
                 selectionMenu(menuSelection)
             } else {
-                Button(appModel.isToolExposed(tool) ? "Stop Sharing" : "Share") { toggleShare(tool) }
+                Button("Share With…") { sharingSelection = [tool] }
                 Button("Test Tool…") { testingTool = tool }
                 if appModel.isCatalogUpdateAvailable(for: tool) {
                     Button("Update from Catalog") {
@@ -1328,15 +1329,10 @@ struct ToolsView: View {
         }
     }
 
-    /// The menu of a row in a multi-selection (D92). A verb with nothing to
-    /// act on is left out.
     @ViewBuilder
     private func selectionMenu(_ selection: ToolMultiSelection) -> some View {
-        if let title = selection.shareTitle {
-            Button(title) { shareSelection(true) }
-        }
-        if let title = selection.stopSharingTitle {
-            Button(title) { shareSelection(false) }
+        if let tools = selectionTarget.several {
+            Button("Share With…") { sharingSelection = tools }
         }
         if let title = selection.removeTitle {
             Divider()
@@ -1344,14 +1340,16 @@ struct ToolsView: View {
         }
     }
 
+    /// Quiet unless the update changes what the tool may do or what it
+    /// needs from macOS; then it is orange and says so.
     private func catalogUpdateRow(for tool: ToolDefinition) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-            Label(
-                "A newer command definition is available. Sharing stays the same; changed permissions ask again.",
-                systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
-            )
-            .font(TypeRamp.rowDetail)
-            .foregroundStyle(.orange)
+        let changesPermissions = Self.catalogUpdateChangesPermissions(tool)
+        return HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+            Text(changesPermissions
+                ? "A newer version in the catalog changes this tool's permissions."
+                : "A newer version is in the catalog.")
+                .font(TypeRamp.rowDetail)
+                .foregroundStyle(changesPermissions ? Color.orange : .secondary)
 
             Spacer()
 
@@ -1360,6 +1358,18 @@ struct ToolsView: View {
             }
             .controlSize(.small)
         }
+    }
+
+    /// Whether updating `tool` from its catalog preset changes its
+    /// capability, whether it asks, or the macOS permissions it needs.
+    private static func catalogUpdateChangesPermissions(_ tool: ToolDefinition) -> Bool {
+        guard let preset = DefaultToolPresetCatalog.preset(toolID: tool.id),
+              let updated = try? preset.draft.makeTool(id: tool.id, permissionEpoch: tool.permissionEpoch) else {
+            return false
+        }
+        return updated.capability != tool.capability
+            || updated.asksBeforeRunning != tool.asksBeforeRunning
+            || Set(updated.permissionRequirements) != Set(tool.permissionRequirements)
     }
 
     /// CLI-27 — never auto-removed, never auto-unshared for a missing file.
@@ -1450,7 +1460,7 @@ struct ToolsView: View {
             }
 
             if !unimportedCandidates.isEmpty {
-                Text("\(unimportedCandidates.count) \(unimportedCandidates.count == 1 ? "server is" : "servers are") not imported yet — pick one in the column on the left to review its tools.")
+                Text("\(counted(unimportedCandidates.count, "server")) not imported yet.")
                     .font(TypeRamp.truthNote)
                     .foregroundStyle(.secondary)
                     .countText()
@@ -1482,21 +1492,17 @@ struct ToolsView: View {
             !isScanFailed
     }
 
-    /// LM-3 — the old overview pills survive as one status line.
+    /// LM-3 — the old overview pills survive as one status line. The
+    /// servers not imported yet are counted once, in the scan status
+    /// section, and each one is a row in the source column.
     private func scanSummaryLine(importedCount: Int) -> String {
         let candidates = appModel.localMCPScanState.candidates
         guard !candidates.isEmpty || !bridgeTools.isEmpty else {
             return "None found yet"
         }
-        let readyCount = candidates.count(where: \.bridgeable)
         let newCount = candidates.count(where: \.isNewSinceLastScan)
-        var parts = ["\(candidates.count) detected"]
-        if newCount > 0 {
-            parts.append("\(newCount) new")
-        }
-        parts.append("\(readyCount) ready to import")
-        parts.append("\(importedCount) imported")
-        return parts.joined(separator: " · ")
+        let imported = "\(importedCount) imported"
+        return newCount > 0 ? "\(newCount) new · \(imported)" : imported
     }
 
     private var isScanFailed: Bool {
@@ -1517,7 +1523,7 @@ struct ToolsView: View {
         ContentUnavailableView {
             Label("No tools yet", systemImage: "wrench.and.screwdriver")
         } description: {
-            Text("Add tools from the library or create your own. Scan this Mac to find MCP servers from Claude, Codex, Cursor, VS Code, Zed, Gemini, and other AI apps' configs. Or scan this Mac for command-line tools installed with Homebrew, npm, or on your PATH.")
+            Text("Add tools from the library, make your own, or scan this Mac for the MCP servers your AI apps already use.")
         } actions: {
             Button("Add from Library…") { openLibrary(at: .bundles) }
             Button("New Tool…") { beginNewTool() }
@@ -1635,13 +1641,6 @@ struct ToolsView: View {
         })
     }
 
-    /// Shares, or stops sharing, the selected tools in view that are not in
-    /// that state yet. Errors show on their rows.
-    private func shareSelection(_ shared: Bool) {
-        guard let tools = selectionTarget.several else { return }
-        setShared(shared, for: tools.filter { appModel.isToolExposed($0) != shared }, errorKey: nil)
-    }
-
     /// ⌫, the bulk menu, and the inspector's Remove: confirms the tools the
     /// owner added. One of them gets the single-tool dialog; built-in tools
     /// stay, and with none to remove nothing opens.
@@ -1663,31 +1662,10 @@ struct ToolsView: View {
         }
     }
 
-    private func shareBinding(for tool: ToolDefinition) -> Binding<Bool> {
-        Binding(
-            get: { appModel.isToolExposed(tool) },
-            set: { enabled in
-                rowErrors[tool.id] = appModel.setToolEnabled(id: tool.id, enabled: enabled)
-            }
-        )
-    }
-
-    private func toggleShare(_ tool: ToolDefinition) {
-        rowErrors[tool.id] = appModel.setToolEnabled(id: tool.id, enabled: !appModel.isToolExposed(tool))
-    }
-
-    /// Shares or stops sharing `tools` in one model pass (issue #14); a tool
-    /// that can't change shows why on its row. `errorKey` names a group's
-    /// error line to clear first; a selection has none.
-    private func setShared(_ shared: Bool, for tools: [ToolDefinition], errorKey: String?) {
-        let failures = appModel.setToolsEnabled(ids: tools.map(\.id), enabled: shared)
+    private func recordSharingResult(_ failures: [String: String], tools: [ToolDefinition], key: String? = nil) {
         var errors = rowErrors
-        if let errorKey {
-            errors[errorKey] = nil
-        }
-        for tool in tools {
-            errors[tool.id] = failures[tool.id]
-        }
+        if let key { errors[key] = failures.values.first }
+        for tool in tools { errors[tool.id] = failures[tool.id] }
         rowErrors = errors
     }
 
@@ -1832,6 +1810,10 @@ struct ToolsView: View {
             openLibrary(at: .bundles)
         case .scanCommandLineTools:
             openCommandLineToolsTab()
+        case .showReadOnly:
+            // Connection's count covers every tool, so show them all, filtered.
+            storedSource = ToolsSource.all.rawValue
+            filter = .readOnly
         }
         appModel.clearPendingToolsCommand()
     }
@@ -1874,7 +1856,7 @@ struct ToolsView: View {
     private func handleKeyPress(_ press: KeyPress) -> KeyPress.Result {
         guard press.modifiers.contains(.command), let tool = selectedTool else { return .ignored }
         if press.key == KeyEquivalent("s"), press.modifiers.contains(.control) {
-            toggleShare(tool)
+            sharingSelection = [tool]
             return .handled
         }
         if press.key == KeyEquivalent("d") {
@@ -1950,15 +1932,18 @@ struct ToolsView: View {
 // MARK: - Tool row
 
 private struct ToolRowView: View {
+    @Environment(AppModel.self) private var appModel
+
     let tool: ToolDefinition
     let isShared: Bool
     let error: String?
-    let shareBinding: Binding<Bool>
+    let compactSharing: Bool
+    let onSharingResult: ([String: String]) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
             // The name matters most. As the column narrows the row first drops
-            // the chips that repeat what the switch and the inspector say,
+            // the chips that repeat what the picker and the inspector say,
             // then shows the capability as its symbol, and only then shortens
             // the name.
             ViewThatFits(in: .horizontal) {
@@ -1967,7 +1952,6 @@ private struct ToolRowView: View {
                 line(chips: .symbol, fullName: true)
                 line(chips: .symbol, fullName: false)
             }
-            .opacity(isShared ? 1 : 0.62)
 
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -1982,14 +1966,9 @@ private struct ToolRowView: View {
     private var iconView: some View {
         Image(systemName: tool.isMCPBridge ? "point.3.connected.trianglepath.dotted" : tool.category.iconSystemImage)
             .font(.callout)
-            .foregroundStyle(iconTint)
+            .foregroundStyle(.secondary)
             .frame(width: 24, height: 24)
-            .background(iconTint.opacity(0.13), in: AppShape.mono)
             .accessibilityHidden(true)
-    }
-
-    private var iconTint: Color {
-        tool.isMCPBridge ? .teal : tool.category.iconTint
     }
 
     /// How much a row's chips say; see `body`.
@@ -1998,54 +1977,39 @@ private struct ToolRowView: View {
     }
 
     private func line(chips detail: ChipDetail, fullName: Bool) -> some View {
-        HStack(spacing: Space.s3) {
+        HStack(spacing: compactSharing ? Space.s1 : Space.s3) {
             iconView
+                .opacity(isShared ? 1 : 0.62)
 
             Text(tool.name)
-                .lineLimit(1)
+                .lineLimit(fullName ? 1 : 2)
                 // At its full width the name cannot be squeezed, so a line
                 // that would shorten it does not fit and the next one is tried.
-                .fixedSize(horizontal: fullName, vertical: false)
+                .fixedSize(horizontal: fullName, vertical: !fullName)
 
             Spacer(minLength: 0)
 
             chips(detail)
 
-            Toggle("Share", isOn: shareBinding)
-                .toggleStyle(.deferredSwitch)
-                .labelsHidden()
-                .controlSize(.small)
-                .accessibilityLabel("Share \(tool.name)")
+            ToolSharingButton(name: tool.name, tools: [tool], compact: compactSharing, onResult: onSharingResult)
         }
     }
 
     private func chips(_ detail: ChipDetail) -> some View {
         HStack(spacing: Space.s1) {
             if detail == .all {
-                if !isShared {
-                    StateChip("Not Shared", role: .off)
-                }
                 if tool.isGenericCLIAdapter {
                     StateChip("Flexible Command", role: .off)
                 }
             }
-            if detail == .symbol {
-                capabilityChip.symbolOnly()
-            } else {
-                capabilityChip
+            if let risk = ToolRowRisk(tool) {
+                if detail == .symbol {
+                    risk.chip.symbolOnly()
+                } else {
+                    risk.chip
+                }
             }
             permissionDots
-        }
-    }
-
-    private var capabilityChip: StateChip {
-        switch tool.capability {
-        case .readOnly:
-            StateChip(capability: .readOnly)
-        case .write:
-            StateChip.asksFirst
-        case .destructive:
-            StateChip(capability: .destructive)
         }
     }
 
@@ -2108,9 +2072,9 @@ private struct CandidateToolInfoRow: View {
 
     var body: some View {
         HStack(spacing: Space.s3) {
-            Image(systemName: tool.capability.chipSymbolName)
+            Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.callout)
-                .foregroundStyle(tool.capability.chipTint)
+                .foregroundStyle(.secondary)
                 .frame(width: 24, height: 24)
                 .accessibilityHidden(true)
 
@@ -2135,7 +2099,10 @@ private struct CandidateToolInfoRow: View {
 
             Spacer()
 
-            StateChip(capability: tool.capability)
+            // Like a tool row, only a tool that will ask gets a chip.
+            if tool.capability != .readOnly {
+                StateChip(capability: tool.capability)
+            }
         }
     }
 }

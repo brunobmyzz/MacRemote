@@ -91,7 +91,7 @@ struct MCPSkillsTests {
         #expect(known.first { $0.name == "tampered" }?.refusal != nil)
 
         let suiteName = "MacRemoteSkillsTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         nonisolated(unsafe) let sharedDefaults = defaults
         let harness = try await SkillsServerHarness(catalog: {
@@ -134,6 +134,28 @@ struct MCPSkillsTests {
         #expect(probe.tools.map(\.name) == ["lists"])
         #expect(probe.skills.isEmpty)
         #expect(try upstream.methods() == ["server/discover", "tools/list"])
+    }
+
+    /// SPEC D96: a skill hidden from an app is left out of its list and
+    /// can't be read, by listing or by address; the others are unchanged.
+    @Test func aSkillHiddenFromTheAppIsNotListedOrServed() async throws {
+        let notes = Skill(bridged: upstreamSkill(name: "notes"), familyID: "family-a", serverName: "NotesCTL", toolNames: [("search", "notes_search")])
+        let deploy = Skill(bridged: upstreamSkill(name: "deploy"), familyID: "family-b", serverName: "Deployer", toolNames: [("deploy", "deploy_run")])
+        var hidden = AppAccess.everything
+        hidden.setSkill(deploy.id, visible: false)
+        let access = hidden
+        let harness = try await SkillsServerHarness(
+            catalog: { ServedSkillCatalog(skills: [notes, deploy]) },
+            appAccess: { _ in access }
+        )
+        defer { harness.server.stop() }
+        let client = harness.client()
+
+        let listed = try await listedURIs(client)
+        #expect(listed.count == 1 && listed[0].contains("notes"), "\(listed)")
+        let deployURI = try #require(ServedSkillCatalog(skills: [notes, deploy]).entries.first { $0.skillID == deploy.id }?.uri)
+        let read = try await client.send(method: "resources/read", params: ["uri": deployURI])
+        #expect(read.error != nil, "\(read.json)")
     }
 
     @Test func sameNameSkillIsRenamedInItsListingAddressAndBytes() async throws {
@@ -202,7 +224,7 @@ struct MCPSkillsTests {
     @MainActor
     @Test func bridgedSkillsStartNotSharedSurviveARelaunchAndLeaveWithTheirTools() throws {
         let suiteName = "MacRemoteSkillsTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -538,7 +560,7 @@ struct FoundSkillTests {
         try home.write("home/.claude/skills/unrelated", ["SKILL.md": skillText("unrelated")])
 
         let suiteName = "MacRemoteFoundSkillTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = ToolRegistryStore(fileURL: home.root.appendingPathComponent("tools.json"))
         let model = makeTestAppModel(
@@ -715,7 +737,7 @@ struct FoundSkillTests {
         defer { home.remove() }
         try home.write("home/.claude/skills/rg", ["SKILL.md": skillText("rg")])
         let suiteName = "MacRemoteFoundSkillTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let model = makeTestAppModel(
             userDefaults: defaults,
@@ -832,7 +854,7 @@ struct FoundSkillTests {
         let home = try SkillHome()
         try home.write("home/.claude/skills/rg", ["SKILL.md": skillText("rg")])
         let suiteName = "MacRemoteFoundSkillTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         let model = makeTestAppModel(
             userDefaults: defaults,
             toolStore: ToolRegistryStore(fileURL: home.root.appendingPathComponent("tools.json")),
@@ -947,13 +969,17 @@ private struct SkillsServerHarness {
     let server: LocalMCPServer
     let mcpURL: URL
 
-    init(catalog: @escaping @Sendable () -> ServedSkillCatalog) async throws {
+    init(
+        catalog: @escaping @Sendable () -> ServedSkillCatalog,
+        appAccess: @escaping @Sendable (String) -> AppAccess = { _ in .everything }
+    ) async throws {
         let coordinator = OAuthCoordinator()
         coordinator.updateStaticHeaderToken(Self.token, clientName: "Skills Tests")
         let server = LocalMCPServer(
             instanceID: "skills-test",
             tools: [],
             skillCatalog: catalog,
+            appAccess: appAccess,
             authCoordinator: coordinator,
             toolExecutor: NoToolExecutor()
         )

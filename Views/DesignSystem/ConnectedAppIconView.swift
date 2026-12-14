@@ -3,6 +3,8 @@ import SwiftUI
 
 /// The three places an app's mark appears (GUIDELINES §1 tokens).
 enum AppIconSize {
+    /// The stack of apps on a Tools or Skills row.
+    case mini
     /// Requests rows and the inline approval header.
     case compact
     /// Apps cards.
@@ -12,6 +14,7 @@ enum AppIconSize {
 
     var points: CGFloat {
         switch self {
+        case .mini: 18
         case .compact: 24
         case .card: 28
         case .hero: 64
@@ -20,6 +23,7 @@ enum AppIconSize {
 
     var symbolFont: Font {
         switch self {
+        case .mini: .caption2
         case .compact, .card: .caption
         case .hero: .title2
         }

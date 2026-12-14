@@ -67,6 +67,13 @@ enum WelcomeToolChoices {
             .filter { seen.insert($0.id).inserted }
     }
 
+    /// How many presets will ask before running once added. Same rule as
+    /// `ToolDefinition.asksBeforeRunning`: anything not read-only, plus every
+    /// Flexible Command, since nothing can check what its arguments do.
+    static func asksFirstCount(_ presets: [DefaultToolPreset]) -> Int {
+        presets.count { $0.capability != .readOnly || $0.mode == .cliAdapter }
+    }
+
     static func canStartConnection(sharedToolCount: Int) -> Bool {
         sharedToolCount > 0
     }
@@ -313,9 +320,11 @@ struct WelcomeView: View {
             HStack(spacing: Space.s1) {
                 Text("\(counted(selectedPresets.count, "tool")) selected")
                     .countText()
-                Text("·")
-                Text("\(selectedAsksFirstCount) will ask you before running")
-                    .countText()
+                if selectedAsksFirstCount > 0 {
+                    Text("·")
+                    Text("\(selectedAsksFirstCount) will ask you before running")
+                        .countText()
+                }
                 if !selectedPresets.isEmpty && newSelectedCount == 0 {
                     Text("·")
                     Text("all already on this Mac")
@@ -346,7 +355,7 @@ struct WelcomeView: View {
     }
 
     private var selectedAsksFirstCount: Int {
-        selectedPresets.count { $0.capability != .readOnly }
+        WelcomeToolChoices.asksFirstCount(selectedPresets)
     }
 
     private func loadBundles() {
@@ -510,11 +519,6 @@ struct WelcomeView: View {
                 )
                 appModel.appendLog(level: .info, "Copied all Full Disk Access target paths.")
             },
-            copyFirstTarget: {
-                if let first = appModel.fullDiskAccessReport.targets.first {
-                    copyAccessTarget(first)
-                }
-            },
             openConnectionReadiness: {
                 appModel.revealReadinessRow(.fullDiskAccess)
                 appModel.openMainWindow()
@@ -541,7 +545,7 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             Text(WelcomeScreen.connection.title)
                 .font(TypeRamp.heroStatus)
-            Text("Start locally first. For your other devices, choose one Cloudflare public link. Both choices share only the tools you picked and don't open ports on your network.")
+            Text("Apps on this Mac can use the local server. Your other devices need a Cloudflare public link. Both share only the tools you picked and open no ports on your network.")
                 .font(TypeRamp.rowDetail)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -557,14 +561,12 @@ struct WelcomeView: View {
                         cloudflaredMissingRow
                     }
 
-                    Text("If macOS asks about incoming connections, allow it — that's the local server.")
-                        .font(TypeRamp.truthNote)
-                        .foregroundStyle(.secondary)
-
-                    Text("Apps on this Mac can connect over the local server. Your other devices need your public link.")
-                        .font(TypeRamp.truthNote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // macOS asks only once the server starts listening.
+                    if appModel.serverStatus == .starting || appModel.serverStatus.isRunning {
+                        Text("If macOS asks about incoming connections, allow it — that's the local server.")
+                            .font(TypeRamp.truthNote)
+                            .foregroundStyle(.secondary)
+                    }
 
                     if showsReadinessTicker {
                         readinessTicker
@@ -777,17 +779,13 @@ struct WelcomeView: View {
         }
     }
 
+    /// Same caption as the Connection page; this screen's intro already says
+    /// only the picked tools are shared.
     private func welcomePublicCaptions(_ baseURL: URL) -> [String] {
-        let addressLine: String
         if baseURL.host() == appModel.lastCloudflareDeployment?.hostname {
-            addressLine = "Your Domain — stable address"
-        } else {
-            addressLine = "Instant Link — the address changes each time you go public"
+            return ["Your Domain · stable address"]
         }
-        return [
-            addressLine,
-            "Forwards only your shared tools — nothing else on this Mac"
-        ]
+        return ["Instant Link · changes each time you go public"]
     }
 
     private var heroActions: ConnectionHeroActions {
@@ -921,9 +919,7 @@ struct WelcomeView: View {
             // different facts.
             Text("Sign-in method · \(appModel.connectorAuthMode.title)")
                 .font(TypeRamp.rowDetail)
-            if appModel.connectorAuthMode.isProductDefault {
-                StateChip("Default", systemImage: "checkmark.seal.fill", tint: .green)
-            } else {
+            if !appModel.connectorAuthMode.isProductDefault {
                 StateChip("Advanced", systemImage: "slider.horizontal.3", tint: .orange)
             }
             SettingsLink {
@@ -1082,8 +1078,6 @@ struct WelcomeView: View {
                     Spacer()
                     connectionVerbs
                 case .connectApp:
-                    Button("Copy Public URL") { appModel.copyPublicURL() }
-                        .disabled(appModel.currentPublicMCPURL == nil)
                     Spacer()
                     Button("Done", action: closeWelcome)
                         .buttonStyle(.glassProminent)

@@ -128,8 +128,9 @@ struct AccessFixerActions {
     /// Shown only when non-nil (`requiresManualConfirmation`).
     var confirmSetup: (() -> Void)?
     var copyAllPaths: () -> Void
-    var copyFirstTarget: () -> Void
-    var openConnectionReadiness: () -> Void
+    /// Nil hides "Open Connection Readiness": the Readiness card hosts the
+    /// fixer itself, so the link would lead back to the same place.
+    var openConnectionReadiness: (() -> Void)?
 
     init(
         checkAgain: @escaping () -> Void,
@@ -139,8 +140,7 @@ struct AccessFixerActions {
         readdInSystemSettings: @escaping () -> Void,
         confirmSetup: (() -> Void)? = nil,
         copyAllPaths: @escaping () -> Void,
-        copyFirstTarget: @escaping () -> Void,
-        openConnectionReadiness: @escaping () -> Void
+        openConnectionReadiness: (() -> Void)? = nil
     ) {
         self.checkAgain = checkAgain
         self.openSystemSettings = openSystemSettings
@@ -149,15 +149,16 @@ struct AccessFixerActions {
         self.readdInSystemSettings = readdInSystemSettings
         self.confirmSetup = confirmSetup
         self.copyAllPaths = copyAllPaths
-        self.copyFirstTarget = copyFirstTarget
         self.openConnectionReadiness = openConnectionReadiness
     }
 }
 
 struct AccessFixer: View {
     static let defaultTitle = "Full Disk Access needed"
-    /// Canonical rewrite (GUIDELINES §4.4 #6).
-    static let defaultDetail = "Add MacRemote to Full Disk Access — then relaunch and check again."
+    static let readyTitle = "Full Disk Access is on"
+    /// Canonical rewrite (GUIDELINES §4.4 #6), minus the relaunch step: the
+    /// numbered strip and the ⓘ popover already explain it.
+    static let defaultDetail = "Add MacRemote to Full Disk Access in System Settings."
     /// The layering lecture — kept verbatim per SPEC §5.8 (ⓘ popover only).
     static let layeringExplainer = "MacRemote starts the tools you share, and macOS gives them MacRemote's access, so MacRemote is the only item to add. After changing System Settings, run Check Again — MacRemote relaunches itself once if macOS still reports the old answer."
 
@@ -171,6 +172,12 @@ struct AccessFixer: View {
     private let onRevealTarget: (FullDiskAccessTarget) -> Void
 
     @State private var isShowingLayeringInfo = false
+
+    /// The header follows the live state: a host's "needed" title is wrong
+    /// once access works.
+    static func headline(for state: AccessFixerState, title: String) -> String {
+        state == .ready ? readyTitle : title
+    }
 
     static func shouldOfferMacRemoteReadd(
         for targets: [FullDiskAccessTarget],
@@ -207,7 +214,9 @@ struct AccessFixer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s4) {
             header
-            statusRow
+            if state != .ready {
+                statusRow
+            }
 
             if case let .failed(errorDetail) = state {
                 Text(errorDetail)
@@ -218,21 +227,23 @@ struct AccessFixer: View {
             }
 
             targetList
-            numberedStrip
+            if state != .ready {
+                numberedStrip
+            }
             verbRow
         }
     }
 
     private var header: some View {
         HStack(alignment: .top, spacing: Space.s3) {
-            Image(systemName: "lock.shield.fill")
+            Image(systemName: state == .ready ? "checkmark.circle.fill" : "lock.shield.fill")
                 .font(.title2)
-                .foregroundStyle(.orange)
+                .foregroundStyle(state.role.tint)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: Space.s1) {
                 HStack(spacing: Space.s1) {
-                    Text(title)
+                    Text(Self.headline(for: state, title: title))
                         .font(TypeRamp.cardTitle)
                     Button {
                         isShowingLayeringInfo.toggle()
@@ -248,10 +259,12 @@ struct AccessFixer: View {
                     }
                     .accessibilityLabel("About Full Disk Access")
                 }
-                Text(detail)
-                    .font(TypeRamp.rowDetail)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if state != .ready {
+                    Text(detail)
+                        .font(TypeRamp.rowDetail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -316,12 +329,12 @@ struct AccessFixer: View {
                     Button("Confirm Setup Manually", action: confirmSetup)
                 }
                 Divider()
-                Button("Copy All Paths", action: actions.copyAllPaths)
+                Button(targets.count > 1 ? "Copy All Paths" : "Copy Path", action: actions.copyAllPaths)
                     .disabled(targets.isEmpty)
-                Button("Copy First Target", action: actions.copyFirstTarget)
-                    .disabled(targets.isEmpty)
-                Divider()
-                Button("Open Connection Readiness", action: actions.openConnectionReadiness)
+                if let openConnectionReadiness = actions.openConnectionReadiness {
+                    Divider()
+                    Button("Open Connection Readiness", action: openConnectionReadiness)
+                }
             }
             .fixedSize()
             .disabled(state == .checking)

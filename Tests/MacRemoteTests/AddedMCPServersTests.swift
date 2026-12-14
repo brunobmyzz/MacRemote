@@ -323,7 +323,7 @@ private struct AddedServersContext {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         storeURL = root.appendingPathComponent("tools.json")
         suiteName = "MacRemoteAddedMCPServersTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         model = makeTestAppModel(
             userDefaults: defaults,
             toolStore: ToolRegistryStore(fileURL: storeURL),
@@ -332,7 +332,7 @@ private struct AddedServersContext {
     }
 
     func tearDown() {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        TestDefaults.suite(suiteName)?.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: root)
     }
 

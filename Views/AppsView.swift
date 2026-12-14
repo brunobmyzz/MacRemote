@@ -5,7 +5,8 @@ import SwiftUI
 /// per-tool Always Allow policy list grouped by category.
 struct AppsView: View {
     /// Live token state changes without any UI event, so an open window
-    /// re-reads it on a slow beat rather than letting the Active chip go stale.
+    /// re-reads it on a slow beat rather than letting a card claim a session
+    /// that has lapsed.
     private static let livenessInterval: Duration = .seconds(30)
 
     @Environment(AppModel.self) private var appModel
@@ -73,6 +74,7 @@ struct AppsView: View {
         )
         if !normalizedQuery.isEmpty {
             if ConnectedAppIdentity.normalize(client.name).contains(normalizedQuery)
+                || ConnectedAppIdentity.normalize(client.displayName).contains(normalizedQuery)
                 || ConnectedAppIdentity.normalize(identity.displayName).contains(normalizedQuery) {
                 return true
             }
@@ -141,10 +143,11 @@ private struct AppCard: View {
             VStack(alignment: .leading, spacing: Space.s3) {
                 header(summary)
                 metaLine
+                accessLine
 
                 DetailsDisclosure(id: "apps.details.\(client.id)", expandAll: expandAll) {
                     KeyValueGrid(rows: detailRows) { row in
-                        appModel.appendLog(level: .info, "Copied \(row.label) for \(client.name).")
+                        appModel.appendLog(level: .info, "Copied \(row.label) for \(client.displayName).")
                     }
                 }
 
@@ -169,16 +172,20 @@ private struct AppCard: View {
 
     /// A card stays listed while the app holds an approved sign-in. Which of
     /// the three real states it is in comes from the coordinator, not from a
-    /// token count the view interprets on its own.
+    /// token count the view interprets on its own. Active is the normal state,
+    /// so only the other two get a chip; an active card shows its icon at full
+    /// strength instead.
     @ViewBuilder
     private var sessionChip: some View {
         switch client.sessionState {
         case .active:
-            StateChip("Active", systemImage: "checkmark.circle", role: .ready)
+            EmptyView()
         case .awaitingSignIn:
             StateChip("Waiting to finish signing in", systemImage: "hourglass", role: .attention)
+                .help("Approved. Waiting for \(client.displayName) to finish signing in.")
         case .expired:
             StateChip("Sign-in expired", systemImage: "clock.badge.xmark", tint: .secondary)
+                .help("\(client.displayName) comes back as signed in when it reconnects.")
         }
     }
 
@@ -192,18 +199,15 @@ private struct AppCard: View {
                 isDimmed: client.sessionState != .active
             )
 
-            Text(client.name)
-                .font(TypeRamp.cardTitle)
+            AppNicknameField(client: client)
 
             sessionChip
 
-            StateChip(
-                client.authenticationMethod.isConfidential
-                    ? "Signs in with client secret"
-                    : "Registered itself",
-                systemImage: client.authenticationMethod.isConfidential ? "key" : "person.badge.key",
-                tint: .secondary
-            )
+            // Registering itself is the usual way in; only the exception gets
+            // a chip. Details names the method either way.
+            if client.authenticationMethod.isConfidential {
+                StateChip("Signs in with client secret", systemImage: "key", tint: .secondary)
+            }
 
             Spacer()
 
@@ -212,7 +216,7 @@ private struct AppCard: View {
                 systemImage: "checkmark.shield",
                 tint: summary.allowedSharedCount == 0 ? .secondary : .green
             )
-            .help(summary.badgeHelp(clientName: client.name))
+            .help(summary.badgeHelp(clientName: client.displayName))
         }
     }
 
@@ -224,33 +228,36 @@ private struct AppCard: View {
         client.lastAuthorizedAt.formatted(date: .abbreviated, time: .shortened)
     }
 
-    @ViewBuilder
+    /// The session chip already says which state the app is in; token
+    /// counts and First connected live in Details.
     private var metaLine: some View {
-        switch client.sessionState {
-        case .active:
-            Text("^[\(client.activeAccessTokens) access token](inflect: true) · ^[\(client.activeRefreshTokens) refresh token](inflect: true) · First connected \(firstConnected) · Last connected \(lastConnected)")
+        Text("Last connected \(lastConnected)")
+            .font(TypeRamp.rowDetail)
+            .foregroundStyle(.secondary)
+    }
+
+    /// What this app gets (SPEC D96). A tool's or skill's own page chooses
+    /// the apps it is shared with.
+    private var accessLine: some View {
+        HStack(spacing: Space.s3) {
+            Text("Gets \(appModel.visibleToolCount(for: client)) of \(counted(appModel.sharedTools.count, "shared tool")) and \(appModel.visibleSkillCount(for: client)) of \(counted(appModel.sharedSkills.count, "skill")).")
                 .font(TypeRamp.rowDetail)
-                .foregroundStyle(.secondary)
                 .countText()
-        case .awaitingSignIn:
-            Text("Approved — waiting for the app to finish signing in.")
-                .font(TypeRamp.rowDetail)
-                .foregroundStyle(.secondary)
-            Text("First connected \(firstConnected) · Last connected \(lastConnected)")
-                .font(TypeRamp.truthNote)
-                .foregroundStyle(.secondary)
-        case .expired:
-            Text("Sign-in expired — reappears when it reconnects.")
-                .font(TypeRamp.rowDetail)
-                .foregroundStyle(.secondary)
-            Text("First connected \(firstConnected) · Last connected \(lastConnected)")
-                .font(TypeRamp.truthNote)
-                .foregroundStyle(.secondary)
+            Toggle("Gets tools and skills you add later", isOn: Binding(
+                get: { appModel.access(for: client).seesNewItems },
+                set: { appModel.setSeesNewItems($0, for: client) }
+            ))
+            .toggleStyle(.checkbox)
+            .font(TypeRamp.rowDetail)
+            .help("Covers what is shared without choosing apps: tools you add from the Library or a new MCP server, and skills you create. Choosing apps on a tool's or skill's page always wins.")
+            Spacer(minLength: 0)
         }
+        .controlSize(.small)
     }
 
     private var detailRows: [KeyValueRow] {
         var rows = [
+            KeyValueRow("Name it sent", client.name, isMachine: false),
             KeyValueRow("Client ID", client.id),
             KeyValueRow("Trust ID", client.trustID)
         ]
@@ -264,10 +271,15 @@ private struct AppCard: View {
             rows.append(KeyValueRow("Redirect URIs", client.redirectURIs.joined(separator: ", ")))
         }
         rows.append(KeyValueRow("Scopes", client.scopes.joined(separator: ", ")))
-        rows.append(KeyValueRow("First connected", firstConnected))
-        rows.append(KeyValueRow("Last connected", lastConnected))
-        rows.append(KeyValueRow("Access Tokens", String(client.activeAccessTokens)))
-        rows.append(KeyValueRow("Refresh Tokens", String(client.activeRefreshTokens)))
+        rows.append(KeyValueRow(
+            "Sign-in method",
+            client.authenticationMethod.isConfidential ? "Client secret" : "Registered itself",
+            isMachine: false
+        ))
+        rows.append(KeyValueRow("First connected", firstConnected, isMachine: false))
+        rows.append(KeyValueRow("Last connected", lastConnected, isMachine: false))
+        rows.append(KeyValueRow("Access Tokens", String(client.activeAccessTokens), isMachine: false))
+        rows.append(KeyValueRow("Refresh Tokens", String(client.activeRefreshTokens), isMachine: false))
         return rows
     }
 
@@ -275,30 +287,21 @@ private struct AppCard: View {
 
     private func verbRow(_ summary: AppToolPolicySummary, allowedToolIDs: Set<String>) -> some View {
         HStack(spacing: Space.s2) {
-            // Every shared tool already runs without asking. The verb would be
-            // a no-op, so state stands in its place — clicking "Allow All"
-            // again because the grant was easy to forget is what this avoids.
-            if summary.allSharedToolsAllowed, summary.allowedSharedCount == 0 {
-                StateChip(summary.allowedStateText, systemImage: "hand.raised", role: .off)
-                    .help("Every tool shared with \(client.name) changes your skills, so each asks every time, for every app.")
-            } else if summary.allSharedToolsAllowed {
-                StateChip(summary.allowedStateText, systemImage: "checkmark.seal.fill", role: .ready)
-                    .help(summary.refusingSharedCount == 0
-                        ? "\(client.name) runs every currently shared tool without asking. Sharing a new tool brings the Allow All verb back."
-                        : "\(client.name) runs every shared tool it can without asking. A tool that changes your skills asks every time, for every app.")
-            } else {
-                Button("Allow All Current Tools", systemImage: "checkmark.shield") {
-                    isConfirmingAllowAll = true
-                }
-                .disabled(appModel.tools.isEmpty)
+            // Once every shared tool already runs without asking, the verb
+            // would do nothing, so it disables; the header badge already
+            // states the count, and the tooltip says why.
+            Button("Allow All Current Tools") {
+                isConfirmingAllowAll = true
             }
+            .disabled(appModel.tools.isEmpty || summary.allSharedToolsAllowed)
+            .help(allowAllHelp(summary))
 
-            Button("Revoke All Always-Allows", systemImage: "xmark.shield") {
+            Button("Revoke All Always-Allows") {
                 revokeAllAllowances()
             }
             .disabled(allowedToolIDs.isEmpty)
 
-            Button("Sign Out…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+            Button("Sign Out…", role: .destructive) {
                 isConfirmingSignOut = true
             }
         }
@@ -315,7 +318,7 @@ private struct AppCard: View {
             Text(allowAllConsequence(summary))
         }
         .confirmationDialog(
-            "Sign out \u{201C}\(client.name)\u{201D}?",
+            "Sign out \u{201C}\(client.displayName)\u{201D}?",
             isPresented: $isConfirmingSignOut,
             titleVisibility: .visible
         ) {
@@ -324,8 +327,21 @@ private struct AppCard: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("\(client.name)'s sign-in, tokens, waiting requests, and Always Allow settings are removed. It can ask to connect again anytime.")
+            Text("\(client.displayName)'s sign-in, tokens, waiting requests, and Always Allow settings are removed. It can ask to connect again anytime.")
         }
+    }
+
+    /// Why Allow All is unavailable once there is nothing left to grant.
+    private func allowAllHelp(_ summary: AppToolPolicySummary) -> String {
+        guard summary.allSharedToolsAllowed else {
+            return "Let \(client.displayName) run every shared tool without asking."
+        }
+        if summary.allowedSharedCount == 0 {
+            return "Every tool shared with \(client.displayName) changes your skills, so each asks every time, for every app."
+        }
+        return summary.refusingSharedCount == 0
+            ? "\(client.displayName) already runs every shared tool without asking. Sharing a new tool turns this back on."
+            : "\(client.displayName) already runs every shared tool it can without asking. A tool that changes your skills asks every time, for every app."
     }
 
     /// The dialog quotes the two numbers that decide whether this is a routine
@@ -333,8 +349,9 @@ private struct AppCard: View {
     private func allowAllConsequence(_ summary: AppToolPolicySummary) -> String {
         // The tools that refuse Always Allow (SPEC D90) are not part of the grant.
         let refusing = summary.refusingSharedCount
-        let gated = appModel.toolExposureSummary.gatedToolCount - refusing
-        var text = "\(client.name) will run \(Self.everySharedTool(summary)) without asking — including \(gated) that normally \(gated == 1 ? "asks" : "ask") first"
+        // Counted over this app's tools: one it doesn't see is not part of the grant.
+        let gated = summary.asksFirstSharedCount - refusing
+        var text = "\(client.displayName) will run \(Self.everySharedTool(summary)) without asking — including \(gated) that normally \(gated == 1 ? "asks" : "ask") first"
         if summary.riskySharedCount > 0 {
             text += " and \(summary.riskySharedCount) that \(summary.riskySharedCount == 1 ? "asks" : "ask") every time by default, like the Flexible Commands"
         }
@@ -356,12 +373,12 @@ private struct AppCard: View {
     private func allowAllCurrentTools() {
         appModel.allowAllCurrentTools(for: client.id)
         let summary = appModel.toolPolicySummary(for: client.id)
-        actionSummary = "\(client.name) now runs \(Self.everySharedTool(summary)) without asking."
+        actionSummary = "\(client.displayName) now runs \(Self.everySharedTool(summary)) without asking."
     }
 
     private func revokeAllAllowances() {
         appModel.clearToolAllowances(for: client.id)
-        actionSummary = "Removed every Always Allow rule for \(client.name)."
+        actionSummary = "Removed every Always Allow rule for \(client.displayName)."
     }
 
     /// The summary comes from the revocation itself. The old version counted
@@ -438,7 +455,7 @@ private struct AppCard: View {
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
                     .frame(maxWidth: 200)
-                    .accessibilityLabel("Filter \(client.name)'s tools")
+                    .accessibilityLabel("Filter \(client.displayName)'s tools")
             }
         }
     }
@@ -557,7 +574,7 @@ private struct CategoryPolicySection: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("\(client.name) will run \(grantableTools.count == 1 ? "the 1 \(category.title) tool" : "all \(grantableTools.count) \(category.title) tools") \(refusingCount == 0 ? "" : "that can be allowed ")without asking — including \(riskyCount) that \(riskyCount == 1 ? "asks" : "ask") every time by default. You can undo this in Apps.")
+                Text("\(client.displayName) will run \(grantableTools.count == 1 ? "the 1 \(category.title) tool" : "all \(grantableTools.count) \(category.title) tools") \(refusingCount == 0 ? "" : "that can be allowed ")without asking — including \(riskyCount) that \(riskyCount == 1 ? "asks" : "ask") every time by default. You can undo this in Apps.")
             }
 
             if isExpanded {
@@ -586,7 +603,8 @@ private struct CategoryPolicySection: View {
     /// The category's tools a grant can apply to: all but the ones that
     /// refuse Always Allow (SPEC D90).
     private var grantableTools: [ToolDefinition] {
-        categoryTools.filter { !$0.refusesAlwaysAllow }
+        let access = appModel.access(for: client)
+        return categoryTools.filter { !$0.refusesAlwaysAllow && access.seesTool($0.id) }
     }
 
     private var refusingCount: Int {
@@ -608,14 +626,14 @@ private struct CategoryPolicySection: View {
             clientTrustID: client.trustID
         )
         guard isAllowed else {
-            onSummary("Removed every Always Allow rule in \(category.title) for \(client.name).")
+            onSummary("Removed every Always Allow rule in \(category.title) for \(client.displayName).")
             return
         }
         let except = refusingCount == 0 ? "" : " The \(counted(refusingCount, "tool")) that \(refusingCount == 1 ? "changes" : "change") your skills still \(refusingCount == 1 ? "asks" : "ask") every time."
         onSummary(
             (risky == 0
-                ? "\(client.name) now runs every \(category.title) tool without asking."
-                : "\(client.name) now runs every \(category.title) tool without asking, including \(risky) that ask every time by default.") + except
+                ? "\(client.displayName) now runs every \(category.title) tool without asking."
+                : "\(client.displayName) now runs every \(category.title) tool without asking, including \(risky) that ask every time by default.") + except
         )
     }
 }
@@ -639,7 +657,11 @@ private struct ToolPolicyRow: View {
                 HStack(spacing: Space.s2) {
                     Text(tool.name)
                         .font(.body)
-                    StateChip(capability: tool.capability)
+                    // Read-only is the quiet default; "Runs without asking"
+                    // on the right already says it.
+                    if tool.capability != .readOnly {
+                        StateChip(capability: tool.capability)
+                    }
                     // The chip states what happens now, not what the catalog
                     // once decided: granting this tool retires it.
                     if tool.asksBeforeRunning, tool.approvalPolicy == .everyCall, !isAllowed {
@@ -647,6 +669,9 @@ private struct ToolPolicyRow: View {
                     }
                     if !appModel.isToolExposed(tool) {
                         StateChip("Not Shared", systemImage: "pause.circle", tint: .secondary)
+                    } else if !appModel.access(for: client).seesTool(tool.id) {
+                        StateChip("Not Shared With It", systemImage: "pause.circle", tint: .secondary)
+                            .help("Shared, but not with \(client.displayName). Turn it on for this app on the tool's page in Tools.")
                     }
                 }
                 MonoValue(tool.id, font: TypeRamp.machineCaption) {
@@ -683,18 +708,19 @@ private struct ToolPolicyRow: View {
                     )
                 )
                 .toggleStyle(.deferredSwitch)
-                .help(consequence ?? "Turn this on and \(client.name) runs \(tool.name) without asking.")
+                .disabled(!appModel.access(for: client).seesTool(tool.id))
+                .help(consequence ?? "Turn this on and \(client.displayName) runs \(tool.name) without asking.")
             } else {
                 // D79: a read-only tool never asks, so a switch would change nothing.
                 Text("Runs without asking")
                     .font(TypeRamp.rowDetail)
                     .foregroundStyle(.secondary)
-                    .help("Read-only tools never ask, so \(client.name) runs \(tool.name) without asking.")
+                    .help("Read-only tools never ask, so \(client.displayName) runs \(tool.name) without asking.")
             }
         }
         .padding(.vertical, Space.s2)
         .confirmationDialog(
-            "Always allow \u{201C}\(tool.name)\u{201D} for \(client.name)?",
+            "Always allow \u{201C}\(tool.name)\u{201D} for \(client.displayName)?",
             isPresented: $isConfirmingAlwaysAllow,
             titleVisibility: .visible
         ) {
@@ -712,7 +738,7 @@ private struct ToolPolicyRow: View {
 
     /// `nil` for ordinary tools — those grant straight from the switch.
     private var consequence: String? {
-        AlwaysAllowConsequence.text(for: tool, clientName: client.name)
+        AlwaysAllowConsequence.text(for: tool, clientName: client.displayName)
     }
 
     private func setAllowed(_ isAllowed: Bool) {
@@ -745,7 +771,49 @@ private struct InlineSummaryRow: View {
             .help("Dismiss")
             .accessibilityLabel("Dismiss")
         }
-        .padding(Space.s2)
-        .background(.quaternary.opacity(0.4), in: AppShape.mono)
+    }
+}
+
+// MARK: - Nickname
+
+/// The app's name as an editable title (SPEC D96): it reads as the card's
+/// title and becomes a field on click. Return or leaving the field saves;
+/// an empty name goes back to the name the app sent.
+private struct AppNicknameField: View {
+    @Environment(AppModel.self) private var appModel
+    let client: ConnectedClient
+
+    @State private var draft = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        TextField(placeholder, text: $draft)
+            .textFieldStyle(.plain)
+            .font(TypeRamp.cardTitle)
+            .focused($isFocused)
+            .fixedSize()
+            .onSubmit(save)
+            .onChange(of: isFocused) { _, focused in
+                if !focused { save() }
+            }
+            .onAppear { draft = currentNickname }
+            .onChange(of: client.displayName) { draft = currentNickname }
+            .help("Rename \(client.displayName). MacRemote shows this name everywhere.")
+            .accessibilityLabel("Name of \(client.name)")
+    }
+
+    /// Empty while the app has no nickname, so the field shows its sent
+    /// name (or numbered name) as the placeholder.
+    private var currentNickname: String {
+        appModel.access(for: client).nickname ?? ""
+    }
+
+    private var placeholder: String {
+        appModel.access(for: client).nickname == nil ? client.displayName : client.name
+    }
+
+    private func save() {
+        guard draft != currentNickname else { return }
+        appModel.setNickname(draft, for: client)
     }
 }

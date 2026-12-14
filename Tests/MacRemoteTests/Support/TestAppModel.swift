@@ -19,7 +19,6 @@ func makeTestAppModel(
     // Most tests model an install that has run before, whose saved tools the
     // owner has already seen. With no such marker the app treats the
     // preferences as reset and starts every saved tool Not Shared.
-    _ = sweepsEmptyTestPreferencesAtExit
     if !preferencesWereReset,
        userDefaults.object(forKey: "MacRemote.seenBuiltInFileTransferToolIDs") == nil {
         userDefaults.set([String](), forKey: "MacRemote.seenBuiltInFileTransferToolIDs")
@@ -46,22 +45,10 @@ func makeTestAppModel(
     )
 }
 
-/// Tests give each model its own preferences and empty them afterwards with
-/// `removePersistentDomain`. That leaves an empty file behind for every test,
-/// and thousands had piled up in ~/Library/Preferences. When the test process
-/// ends, this deletes every such empty file. An empty one belongs to a test
-/// that has finished, so the sweep is safe while other test runs are going.
-private let sweepsEmptyTestPreferencesAtExit: Void = {
-    atexit {
-        let folder = NSHomeDirectory() + "/Library/Preferences"
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return }
-        for name in names
-        where name.hasPrefix("MacRemote") && name.contains("Tests.") && name.hasSuffix(".plist") {
-            let path = folder + "/" + name
-            guard let data = FileManager.default.contents(atPath: path), data.count < 128,
-                  let contents = try? PropertyListSerialization.propertyList(from: data, format: nil),
-                  (contents as? [String: Any])?.isEmpty == true else { continue }
-            try? FileManager.default.removeItem(atPath: path)
-        }
+extension AppModel {
+    /// Shares or stops sharing one tool, without choosing apps. Returns why
+    /// it can't change, or nil. The app always goes through a picker.
+    func setToolEnabled(id: String, enabled: Bool) -> String? {
+        setToolsEnabled(ids: [id], enabled: enabled)[id]
     }
-}()
+}

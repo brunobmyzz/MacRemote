@@ -67,7 +67,7 @@ struct GoPublicAtLaunchTests {
     @MainActor
     @Test func anInstantLinkCannotTurnItOn() throws {
         let suite = "MacRemoteTests.GoPublicAtLaunch.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("instantLink", forKey: "MacRemote.addressMode")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -65,4 +65,22 @@ struct WelcomeToolChoicesTests {
         #expect(choices[1].id == WelcomeToolChoices.currentDateBundleID)
         #expect(choices[1].presets == [currentDate])
     }
+
+    @Test("A read-only Flexible Command counts as asking first, like the tool it adds")
+    func readOnlyFlexibleCommandAsksFirst() throws {
+        let fixed = DefaultToolPreset(
+            id: "preset.test.fixed", name: "Fixed", summary: "", executablePath: "/bin/date",
+            argumentPattern: [], capability: .readOnly, category: .utilities,
+            timeoutSeconds: 5, outputLimitKB: 64
+        )
+        let flexible = DefaultToolPreset(
+            id: "preset.test.flexible", name: "Flexible", summary: "", executablePath: "/bin/ls",
+            argumentPattern: ["{args}"], capability: .readOnly, category: .utilities,
+            timeoutSeconds: 5, outputLimitKB: 64, mode: .cliAdapter
+        )
+
+        #expect(WelcomeToolChoices.asksFirstCount([fixed, flexible]) == 1)
+        let tools = try [fixed, flexible].map { try $0.draft.makeTool(id: $0.toolID) }
+        #expect(tools.map(\.asksBeforeRunning) == [false, true])
+    }
 }

@@ -790,7 +790,7 @@ private func makeProvenanceContext(
 
 private func makeIsolatedProvenanceDefaults() throws -> UserDefaults {
     let suiteName = "MacRemoteToolProvenanceTests.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suiteName) else {
+    guard let defaults = TestDefaults.suite(suiteName) else {
         throw NSError(domain: "MacRemoteToolProvenanceTests", code: 1)
     }
     defaults.removePersistentDomain(forName: suiteName)

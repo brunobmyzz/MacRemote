@@ -423,17 +423,21 @@ struct StatusTile<Summary: View>: View {
 
 // MARK: - KeyValueGrid (GUIDELINES §2 — aligned label + mono value rows)
 
+/// One label + value pair. Machine values (URLs, IDs, paths) stay mono on one line,
+/// cut in the middle; prose values (`isMachine: false`) use the body face and wrap.
 struct KeyValueRow: Identifiable, Equatable {
     let label: String
     let value: String
     let isSensitive: Bool
+    let isMachine: Bool
 
     var id: String { label }
 
-    init(_ label: String, _ value: String, isSensitive: Bool = false) {
+    init(_ label: String, _ value: String, isSensitive: Bool = false, isMachine: Bool = true) {
         self.label = label
         self.value = value
         self.isSensitive = isSensitive
+        self.isMachine = isMachine
     }
 }
 
@@ -471,16 +475,19 @@ private struct KeyValueCell: View {
     var body: some View {
         HStack(spacing: Space.s1) {
             Text(displayValue)
-                .font(TypeRamp.machineCallout)
-                .lineLimit(1)
+                .font(row.isMachine ? TypeRamp.machineCallout : TypeRamp.rowDetail)
+                .lineLimit(row.isMachine ? 1 : nil)
                 .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: !row.isMachine)
                 .textSelection(.enabled)
                 .privacySensitive(row.isSensitive)
-            CopyButton(value: row.value) {
-                onCopy?(row)
+            if row.isMachine {
+                CopyButton(value: row.value) {
+                    onCopy?(row)
+                }
+                .controlSize(.small)
+                .opacity(isHovering ? 1 : 0)
             }
-            .controlSize(.small)
-            .opacity(isHovering ? 1 : 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onHover { isHovering = $0 }
@@ -632,9 +639,10 @@ struct ActivityLogRow: View {
             }
         }
 
-        var role: StatusRole {
+        /// Info is the normal case and carries no mark; only exceptions get one.
+        var role: StatusRole? {
             switch self {
-            case .info: .working
+            case .info: nil
             case .warning: .attention
             case .error: .error
             }
@@ -664,7 +672,17 @@ struct ActivityLogRow: View {
             Text(time, format: .dateTime.hour().minute().second())
                 .font(TypeRamp.machineCaption)
                 .foregroundStyle(.secondary)
-            StateChip(level.title, role: level.role)
+            Group {
+                if let role = level.role {
+                    Image(systemName: role.symbolName)
+                        .foregroundStyle(role.tint)
+                        .accessibilityLabel(level.title)
+                } else {
+                    Color.clear.accessibilityHidden(true)
+                }
+            }
+            .font(.caption)
+            .frame(width: Space.s4)
             Text(message)
                 .font(.body)
                 .lineLimit(2)

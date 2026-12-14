@@ -91,7 +91,6 @@ class ReleasePackagingTests(unittest.TestCase):
             "MacRemoteConnectorIcon128.png",
             "MacRemoteConnectorIcon256.png",
             "MacRemoteConnectorIcon64.png",
-            "default.metallib",
             "MacRemoteWidget.html",
             "cloudflared",
             "codesign --verify --deep --strict",
@@ -126,7 +125,6 @@ class ReleasePackagingTests(unittest.TestCase):
         resources = app / "Contents" / "Resources"
         module = resources / "MacRemote_MacRemote.bundle" / "Contents" / "Resources"
         for relative in (
-            "default.metallib",
             "MacRemoteWidget.html",
             "Skills/macremote/SKILL.md",
             "ConnectedAppIcons/MANIFEST.json",

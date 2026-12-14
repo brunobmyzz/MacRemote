@@ -621,7 +621,53 @@ struct MySkillsTests {
         #expect(summary.badgeText == "2/5 Always Allowed · 3 ask every time")
         #expect(summary.riskySharedCount == 0)
         #expect(summary.allSharedToolsAllowed)
-        #expect(summary.allowedStateText == "Allowed, except 3 that always ask")
+    }
+
+    /// A rename gives a skill a new ID; an app it was hidden from must not
+    /// start getting it (D96).
+    @Test func aRenamedSkillStaysHiddenFromTheAppItWasHiddenFrom() throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let model = try home.model(mySkills: "My Skills")
+        let created = try model.createMySkill(name: "old-name", description: "Admin only.").get()
+        let worker = ConnectedClient(
+            id: "worker", trustID: "trust-worker", name: "Claude Code", redirectURIs: [],
+            issuer: nil, resource: nil, scopes: ["mcp"],
+            createdAt: Date(timeIntervalSince1970: 1), lastAuthorizedAt: Date(timeIntervalSince1970: 2),
+            activeAccessTokens: 1, activeRefreshTokens: 1
+        )
+        model.setSkills([created], shared: false, with: [worker])
+
+        let renamed = try model.renameMySkill(created, to: "new-name").get()
+
+        #expect(model.isSkillShared(renamed))
+        let served = model.skillRegistry.servedCatalog(sharing: model.skillSharing)
+            .visible(to: model.appAccessStore.access(for: worker.trustID)).entries.map(\.skillID)
+        #expect(!served.contains(renamed.id))
+    }
+
+    /// A skill that leaves My Skills leaves every app's list, so a new skill
+    /// in the same folder is new to an app that sees only what it is shown.
+    @Test func aNewSkillInADeletedSkillsFolderIsNewToEveryApp() throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let model = try home.model(mySkills: "My Skills")
+        let worker = ConnectedClient(
+            id: "worker", trustID: "trust-worker", name: "Claude Code", redirectURIs: [],
+            issuer: nil, resource: nil, scopes: ["mcp"],
+            createdAt: Date(timeIntervalSince1970: 1), lastAuthorizedAt: Date(timeIntervalSince1970: 2),
+            activeAccessTokens: 1, activeRefreshTokens: 1
+        )
+        model.setSeesNewItems(false, for: worker)
+        let first = try model.createMySkill(name: "deploy", description: "Shown to the worker.").get()
+        model.setSkills([first], shared: true, with: [worker])
+
+        try FileManager.default.removeItem(atPath: home.path + "/My Skills/deploy")
+        model.reloadMySkills(announce: false)
+        let again = try model.createMySkill(name: "deploy", description: "Never shown.").get()
+
+        #expect(again.id == first.id)
+        #expect(!model.access(for: worker).seesSkill(again.id))
     }
 
     @Test func withOnlySkillsWritesSharedNothingSaysAllowed() {
@@ -629,7 +675,6 @@ struct MySkillsTests {
         let summary = AppToolPolicySummary(sharedTools: writes, allowedToolIDs: [])
 
         #expect(summary.allowedSharedCount == 0)
-        #expect(summary.allowedStateText == "All 3 shared tools always ask")
     }
 
     @Test func aCachedEditorTakesTheDiskTextWhenFetchedAgain() throws {
@@ -651,7 +696,11 @@ struct MySkillsTests {
         #expect(!again.hasUnsavedChanges)
     }
 
-    @Test func anEditWhereALinkedSkillLivesIsServed() async throws {
+    /// File-system events never cross a link, so My Skills watches a linked
+    /// skill's real folder too, and the read that an event there triggers
+    /// serves the edit. The test checks both halves itself: when fseventsd
+    /// delivers is up to macOS, and on a busy Mac it took over 30 seconds.
+    @Test func anEditWhereALinkedSkillLivesIsServed() throws {
         let home = try TemporaryHome()
         defer { home.remove() }
         let root = try home.folder("My Skills")
@@ -660,17 +709,18 @@ struct MySkillsTests {
         try FileManager.default.createSymbolicLink(atPath: root + "/linked", withDestinationPath: elsewhere + "/linked")
         let model = try home.model()
         #expect(model.chooseMySkillsFolder(root) == nil)
-        #expect(model.setSkillShared(try #require(model.mySkills.first), isShared: true) == nil)
+        let linked = try #require(model.mySkills.first)
+        #expect(model.setSkillShared(linked, isShared: true) == nil)
         func servedText() -> String? {
             model.skillRegistry.servedCatalog(sharing: model.skillSharing).entries.first { $0.name == "linked" }?.files.first?.text
         }
-        try await Task.sleep(nanoseconds: 500_000_000)
+        let realFolder = try #require(linked.mySkillsFolder)
+        #expect(!realFolder.hasPrefix(try #require(model.mySkillsFolder?.realRoot) + "/"))
+        #expect(model.mySkillsWatcher?.paths.contains(realFolder) == true)
 
         try home.write(elsewhere, "linked/SKILL.md", skill("linked", body: "Version two.\n"))
+        model.reloadMySkills(announce: true)
 
-        for _ in 0..<40 where servedText()?.contains("Version two.") != true {
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
         #expect(servedText()?.contains("Version two.") == true)
     }
 
@@ -1262,7 +1312,7 @@ private struct TemporaryHome {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("my-skills-\(UUID().uuidString)/home")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         path = realPath(url.path)
-        defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults = try #require(TestDefaults.suite(suiteName))
     }
 
     @discardableResult
@@ -1424,7 +1474,7 @@ private func upstreamSkill(_ name: String) -> MCPUpstreamSkill {
 @MainActor
 private func mountSkillEditor(_ skill: Skill, _ editor: SkillEditorModel, _ model: AppModel) -> (NSWindow, NSHostingView<AnyView>) {
     let view = AnyView(
-        SkillEditor(skill: skill, editor: editor, shareBinding: .constant(true), onRename: {}, onTrash: {})
+        SkillEditor(skill: skill, editor: editor, onShare: { _ in }, onRename: {}, onTrash: {})
             .environment(model)
             .frame(width: 900, height: 650)
     )
@@ -1439,7 +1489,7 @@ private func mountSkillEditor(_ skill: Skill, _ editor: SkillEditorModel, _ mode
 @MainActor
 private func mountSkillReader(_ skill: Skill, _ model: AppModel) -> (NSWindow, NSHostingView<AnyView>) {
     let view = AnyView(
-        SkillReader(skill: skill, shareBinding: .constant(true))
+        SkillReader(skill: skill, onShare: { _ in })
             .environment(model)
             .frame(width: 900, height: 650)
     )
@@ -1470,4 +1520,30 @@ private func type(into view: NSTextView, replacing range: NSRange, with text: St
 private func textView(in root: NSView, labeled label: String) -> NSTextView? {
     if let view = root as? NSTextView, view.accessibilityLabel() == label { return view }
     return root.subviews.lazy.compactMap { textView(in: $0, labeled: label) }.first
+}
+
+extension MySkillsTests {
+    /// A skill deleted while MacRemote was closed leaves every app's list at
+    /// the next launch, so a new skill with its name is new to each app (D96).
+    @Test func aSkillDeletedWhileClosedIsNewToEachAppWhenMadeAgain() throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let worker = ConnectedClient(id: "worker", trustID: "trust-worker", name: "Worker", redirectURIs: [],
+            issuer: nil, resource: nil, scopes: ["mcp"], createdAt: .now, lastAuthorizedAt: .now,
+            activeAccessTokens: 1, activeRefreshTokens: 1)
+        do {
+            let first = try home.model(mySkills: "My Skills")
+            first.connectedClients = [worker]
+            first.setSeesNewItems(false, for: worker)
+            let original = try first.createMySkill(name: "deploy", description: "Old instructions.").get()
+            #expect(first.setSkillShared(original, isShared: true, audience: .selected([worker.trustID])) == nil)
+            #expect(first.appSharing(original, with: worker))
+        }
+        try FileManager.default.removeItem(atPath: home.path + "/My Skills/deploy")
+
+        let relaunched = try home.model()
+        relaunched.connectedClients = [worker]
+        let replacement = try relaunched.createMySkill(name: "deploy", description: "New instructions.").get()
+        #expect(!relaunched.appSharing(replacement, with: worker))
+    }
 }

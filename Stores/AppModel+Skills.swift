@@ -73,8 +73,7 @@ struct SkillPreview {
 /// refusal; these add the Shared flag, the way to set it, what an app gets,
 /// and the look for skills already on this Mac.
 extension AppModel {
-    /// True when the owner shares this skill and it has no refusal: the Share
-    /// switch. A shared skill can still be left out of what apps get; see
+    /// True when the owner shares this skill and it has no refusal. A shared skill can still be left out of what apps get; see
     /// `skillState(_:)`.
     func isSkillShared(_ skill: Skill) -> Bool {
         skill.refusal == nil && skillSharing.isShared(skill)
@@ -82,7 +81,7 @@ extension AppModel {
 
     /// Saves the owner's Shared choice. Returns why it cannot be made, or nil.
     @discardableResult
-    func setSkillShared(_ skill: Skill, isShared: Bool) -> String? {
+    func setSkillShared(_ skill: Skill, isShared: Bool, audience: SharingAudience? = nil) -> String? {
         if isShared {
             if let refusal = skill.refusal {
                 return "Can't share \(skill.name): \(refusal)"
@@ -92,6 +91,7 @@ extension AppModel {
                 return "Apps load at most \(ServedSkillCatalog.maximumSkills) skills from MacRemote. Turn one off first."
             }
         }
+        if let audience { applyAudience(audience, to: skill) }
         skillSharing.choices[skill.id] = isShared
         return nil
     }

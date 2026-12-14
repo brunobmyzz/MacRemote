@@ -138,6 +138,7 @@ extension AppModel {
         if let isStale = folder?.staleChoice(present: Set(digests.keys)) {
             let pruned = Self.forgettingMySkillsChoices(skillSharing, isStale)
             if pruned != skillSharing { skillSharing = pruned }
+            forgetAppAccess(skillsWhere: { $0.hasPrefix(Skill.mySkillsIDPrefix) && isStale($0) })
         }
         mySkillsDigests = digests
         skillRegistry.replaceOwnerSkills(skills)
@@ -391,6 +392,7 @@ extension AppModel {
         sharing.choices[newID] = sharing.choices[oldID]
         sharing.choices[oldID] = nil
         skillSharing = sharing
+        carryAppAccess(skillID: oldID, to: newID)
         if let digest = mySkillsDigests.removeValue(forKey: oldID) {
             mySkillsDigests[newID] = digest
         }

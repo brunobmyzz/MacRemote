@@ -11,8 +11,8 @@ struct ServerHeaderModel {
     let usesUpstreamOAuth: Bool
 }
 
-/// The header of every Tools page: a tinted icon, the source's name, one
-/// count line, optional chips and machine detail, verbs on the right, and
+/// The header of every Tools page: an icon, the source's name, one count
+/// line, chips for exceptions only, machine detail, verbs on the right, and
 /// progress or error lines underneath. Content layer, never glass.
 struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: View {
     let systemImage: String
@@ -52,8 +52,7 @@ struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: V
             Image(systemName: systemImage)
                 .font(.title3)
                 .foregroundStyle(tint)
-                .frame(width: 36, height: 36)
-                .background(tint.opacity(0.13), in: AppShape.mono)
+                .frame(width: 28)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: Space.s1) {
@@ -82,16 +81,18 @@ struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: V
 }
 
 /// The page of one imported MCP server: identity, status, and every verb
-/// that used to sit on the group row (Sign In, Refresh, Share All), plus
+/// that used to sit on the group row (Sign In, Refresh, sharing), plus
 /// inline progress and errors. Sign Out and Remove Server… sit in its More
 /// menu.
 struct ImportedServerHeader: View {
     @Environment(AppModel.self) private var appModel
 
     let server: ServerHeaderModel
+    /// The server's tools, for its apps button.
+    let tools: [ToolDefinition]
     let status: MCPServerStatus
     let error: String?
-    let shareAllBinding: Binding<Bool>
+    let onSharingResult: ([String: String]) -> Void
     let signInAction: () -> Void
     let refreshAction: () -> Void
     /// Set only for a server MacRemote's own list declares (D94).
@@ -105,12 +106,6 @@ struct ImportedServerHeader: View {
             subtitle: subtitle
         ) {
             status.chip
-            if let candidate = server.candidate {
-                StateChip(ToolsView.sourceTitle(candidate.source), systemImage: "app.connected.to.app.below.fill", tint: .secondary)
-            }
-            if server.sharedCount > 0, server.sharedCount < server.totalCount {
-                StateChip("Partially Shared", tint: .orange)
-            }
         } detail: {
             if let candidate = server.candidate {
                 MonoValue(candidate.displayEndpoint, font: TypeRamp.machineCaption, onCopy: {
@@ -129,7 +124,7 @@ struct ImportedServerHeader: View {
                 Button("Sign In…", systemImage: "person.crop.circle.badge.checkmark", action: signInAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(appModel.mcpSignInServerID != nil)
-                    .help("Open \(server.name)'s approval page in your browser")
+                    .help(ServerStatusNotes.signInHelp(serverName: server.name))
             }
 
             if server.candidate != nil {
@@ -140,10 +135,7 @@ struct ImportedServerHeader: View {
                     .help("Fetch this server's tools again")
             }
 
-            Toggle("Share All", isOn: shareAllBinding)
-                .toggleStyle(.deferredSwitch)
-                .controlSize(.small)
-                .fixedSize()
+            ToolSharingButton(name: server.name, tools: tools, onResult: onSharingResult)
 
             if let candidate = server.candidate, status.kind == .signedIn || removeAction != nil {
                 Menu {
@@ -175,8 +167,18 @@ struct ImportedServerHeader: View {
         }
     }
 
+    /// Where the server comes from and whether MacRemote is signed in to
+    /// it are plain facts, so they sit here instead of in chips.
     private var subtitle: String {
-        "\(server.sharedCount) of \(server.totalCount) shared"
+        var parts: [String] = []
+        if let candidate = server.candidate {
+            parts.append("From \(ToolsView.sourceTitle(candidate.source))")
+        }
+        if status.kind == .signedIn {
+            parts.append("Signed in")
+        }
+        parts.append("\(server.sharedCount) of \(server.totalCount) shared")
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -200,7 +202,6 @@ struct CandidateServerHeader: View {
             subtitle: subtitle
         ) {
             status.chip
-            StateChip(ToolsView.sourceTitle(candidate.source), systemImage: "app.connected.to.app.below.fill", tint: .secondary)
             if candidate.isNewSinceLastScan {
                 StateChip("New", role: .working)
             }
@@ -221,7 +222,7 @@ struct CandidateServerHeader: View {
                 Button("Sign In…", systemImage: "person.crop.circle.badge.checkmark", action: signInAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(appModel.mcpSignInServerID != nil)
-                    .help("Open \(candidate.displayName)'s approval page in your browser")
+                    .help(ServerStatusNotes.signInHelp(serverName: candidate.displayName))
             } else if candidate.bridgeable {
                 Button("Import", systemImage: "tray.and.arrow.down", action: importAction)
                     .buttonStyle(.borderedProminent)
@@ -253,10 +254,11 @@ struct CandidateServerHeader: View {
     }
 
     private var subtitle: String {
+        let source = "From \(ToolsView.sourceTitle(candidate.source))"
         if let tools = candidate.probe?.tools, !tools.isEmpty {
-            return "\(tools.count) \(tools.count == 1 ? "tool" : "tools") found · not imported"
+            return "\(source) · \(counted(tools.count, "tool")) found · not imported"
         }
-        return "Not imported"
+        return "\(source) · not imported"
     }
 }
 
@@ -264,6 +266,11 @@ struct CandidateServerHeader: View {
 struct ServerStatusNotes: View {
     let status: MCPServerStatus
     let serverName: String
+
+    /// The Sign In… button's help: what happens when you click it.
+    static func signInHelp(serverName: String) -> String {
+        "Opens \(serverName)'s approval page in your browser. MacRemote keeps the sign-in in your Keychain."
+    }
 
     var body: some View {
         switch status.kind {
@@ -292,10 +299,12 @@ struct ServerStatusNotes: View {
                     .foregroundStyle(.secondary)
             }
         case .needsSignIn:
+            // The orange Sign-in Required chip carries the state; this line
+            // says what to do.
             if let detail = status.detail {
-                Label(detail, systemImage: "person.crop.circle.badge.exclamationmark")
+                Text(detail)
                     .font(TypeRamp.rowDetail)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
             }
         case .checkFailed, .viewOnly:
             if let detail = status.detail {

@@ -141,6 +141,21 @@ struct ServedSkillCatalog: Sendable {
         self.filesByURI = filesByURI
     }
 
+    private init(entries: [Entry], omissions: [String: String]) {
+        self.entries = entries
+        self.omissions = omissions
+        self.entriesByURI = Dictionary(uniqueKeysWithValues: entries.map { ($0.uri, $0) })
+        self.filesByURI = Dictionary(uniqueKeysWithValues: entries.flatMap(\.files).map { ($0.uri, $0) })
+    }
+
+    /// The part of the catalog one app sees (SPEC D96). Names and addresses
+    /// stay as the whole catalog assigned them, so a skill reads the same to
+    /// every app that gets it. Nil access (outside a request) sees it all.
+    func visible(to access: AppAccess?) -> ServedSkillCatalog {
+        guard let access, !access.seesEverything else { return self }
+        return ServedSkillCatalog(entries: entries.filter { access.seesSkill($0.skillID) }, omissions: omissions)
+    }
+
     /// The result for one Skills request, before the server's envelope.
     /// Every listed skill fits on one page, so a `cursor` is never needed.
     func reply(method: String, params: [String: Any]) -> Result<[String: Any], Failure> {

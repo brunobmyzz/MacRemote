@@ -31,6 +31,13 @@ struct FullDiskAccessFlowTests {
     }
 
     @MainActor
+    @Test func accessFixerHeadlineSaysAccessIsOnOnceReady() {
+        let needed = AccessFixer.defaultTitle
+        #expect(AccessFixer.headline(for: .required, title: needed) == needed)
+        #expect(AccessFixer.headline(for: .ready, title: needed) == "Full Disk Access is on")
+    }
+
+    @MainActor
     @Test func autoRelaunchFiresOnlyAfterRequiredOrHelperOpenedStates() throws {
         let defaults = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
@@ -101,7 +108,7 @@ private func makeIsolatedDefaults(
     sourceLocation: SourceLocation = #_sourceLocation
 ) throws -> UserDefaults {
     let suiteName = "MacRemoteTests.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suiteName) else {
+    guard let defaults = TestDefaults.suite(suiteName) else {
         Issue.record("Could not create isolated UserDefaults suite.", sourceLocation: sourceLocation)
         throw NSError(domain: "MacRemoteTests", code: 1)
     }

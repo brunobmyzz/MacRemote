@@ -5,7 +5,7 @@ import Testing
 struct OAuthClientCredentialStoreTests {
     @Test func generateLoadAndClearOAuthClientCredentials() throws {
         let suiteName = "MacRemoteTests.OAuthClientCredentialStore.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defaults.removePersistentDomain(forName: suiteName)
 
         let service = "com.macstories.MacRemote.tests.oauthClientCredentials.\(UUID().uuidString)"
@@ -62,7 +62,7 @@ struct OAuthClientCredentialStoreTests {
     /// or deleting another credential must leave it listed.
     @Test func changingOtherCredentialsKeepsALockedOneListed() throws {
         let suiteName = "MacRemoteTests.OAuthClientCredentialStore.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let keychain = InMemoryKeychainSecretStore()
         let store = OAuthClientCredentialStore(
@@ -123,7 +123,7 @@ extension OAuthClientCredentialStoreTests {
     /// and a replacement the Keychain refuses leaves the old token in place.
     @Test func replaceAllKeepsTheOldCredentialUntilTheNewOneIsSaved() throws {
         let suiteName = "MacRemoteTests.OAuthClientCredentialStore.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let defaults = try #require(TestDefaults.suite(suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let keychain = RefusingKeychain()
         let store = OAuthClientCredentialStore(userDefaults: defaults, service: suiteName, keychain: keychain)

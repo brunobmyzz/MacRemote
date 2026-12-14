@@ -71,12 +71,7 @@ let package = Package(
                 "Tools",
                 // Browser-only MCP Apps conformance harness. Python drives it
                 // directly; it is not shipped in the app bundle.
-                "Widget/test",
-                // Compiled out-of-band by script/compile_shaders.sh (no Metal
-                // compiler on the CLT host). Shaders/default.metallib is picked
-                // up as a bundle resource automatically; ShaderLibrary.bundle(
-                // .module) loads the bundle's default library by that name.
-                "Shaders/ConduitLight.metal"
+                "Widget/test"
             ],
             sources: [
                 "App",
@@ -87,7 +82,6 @@ let package = Package(
                 "Views"
             ],
             resources: [
-                .copy("Shaders/default.metallib"),
                 // MCP Apps widget (SEP-1865): one adaptive HTML document,
                 // linked to every registered tool, with catalog profiles as
                 // optional presentation refinements (see

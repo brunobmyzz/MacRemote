@@ -31,7 +31,7 @@ struct SkillEditor: View {
 
     let skill: Skill
     @Bindable var editor: SkillEditorModel
-    let shareBinding: Binding<Bool>
+    let onShare: (SharingAudience) -> Void
     var onRename: () -> Void = {}
     var onTrash: () -> Void = {}
     var onSaved: (Skill) -> Void = { _ in }
@@ -112,11 +112,13 @@ struct SkillEditor: View {
 
     private var bar: some View {
         HStack(spacing: Space.s3) {
-            SkillIcon()
-            Text(editor.name.isEmpty ? skill.name : editor.name)
-                .font(TypeRamp.sourceTitle)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            if !showsNameField {
+                SkillIcon()
+                Text(editor.name.isEmpty ? skill.name : editor.name)
+                    .font(TypeRamp.sourceTitle)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             if let chip = appModel.skillState(skill).chip {
                 chip
             }
@@ -128,11 +130,7 @@ struct SkillEditor: View {
 
             Spacer(minLength: Space.s3)
 
-            Toggle("Shared", isOn: shareBinding)
-                .toggleStyle(.deferredSwitch)
-                .fixedSize()
-                .disabled(skill.refusal != nil)
-                .accessibilityLabel("Share \(skill.name)")
+            SkillAppsButton(skill: skill, compact: true, onShare: onShare)
 
             if !editor.isReadOnly {
                 ownerActions
@@ -140,6 +138,14 @@ struct SkillEditor: View {
         }
         .padding(.horizontal, Space.s5)
         .padding(.vertical, Space.s3)
+    }
+
+    /// Whether the identity header shows the name as its title, so the bar
+    /// leaves it out rather than say it twice.
+    private var showsNameField: Bool {
+        guard editor.selectedFile.isSkillFile, !editor.showsRawHeader, !editor.headerIsInBody else { return false }
+        if case .success = editor.parsedHeader { return true }
+        return false
     }
 
     /// The menu, Revert, and Save, for one of the owner's skills.
@@ -264,34 +270,39 @@ struct SkillEditor: View {
 
     private var statusLine: some View {
         HStack(spacing: Space.s3) {
-            Text("\(editor.selectedPath) · \(editor.selectedFile.byteCount.formatted()) bytes")
+            Text("\(editor.selectedPath) · \(editor.selectedFile.byteCount.formatted(.byteCount(style: .file)))")
                 .font(TypeRamp.truthNote)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
             Spacer()
-            Text(addressLine)
-                .font(TypeRamp.truthNote)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(addressHelp)
+            addressLine
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
     }
 
-    private var addressLine: String {
+    /// The address apps read a shared skill at. Not Shared is the bar's
+    /// chip; a shared skill apps don't get says so here too, since its chip
+    /// alone reads like a switch that is off.
+    @ViewBuilder
+    private var addressLine: some View {
         switch appModel.skillState(skill) {
-        case .served: "Apps get this skill."
-        case .notShared: "Not Shared: apps don't get this skill."
-        case .leftOut, .refused: "Apps don't get this skill."
+        case .served:
+            if let uri = appModel.skillPreview(skill).entry?.uri {
+                Text(uri)
+                    .machineText(TypeRamp.machineCaption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help("Apps read this skill at this address.")
+            }
+        case .notShared:
+            EmptyView()
+        case .leftOut, .refused:
+            Text("Apps don't get this skill.")
+                .font(TypeRamp.truthNote)
+                .foregroundStyle(.secondary)
         }
-    }
-
-    /// The address apps read the skill at, kept to the tooltip.
-    private var addressHelp: String {
-        guard let uri = appModel.skillPreview(skill).entry?.uri else { return "" }
-        return "Apps read this skill at \(uri)"
     }
 
     // MARK: Text
@@ -329,7 +340,7 @@ struct SkillReader: View {
     @Environment(AppModel.self) private var appModel
 
     let skill: Skill
-    let shareBinding: Binding<Bool>
+    let onShare: (SharingAudience) -> Void
 
     @State private var editor = SkillEditorModel(skillID: "", files: [])
     @State private var isLoaded = false
@@ -342,9 +353,9 @@ struct SkillReader: View {
             if !isLoaded {
                 Color.clear
             } else if editor.files.isEmpty {
-                SkillPreviewPane(skill: skill, shareBinding: shareBinding)
+                SkillPreviewPane(skill: skill, onShare: onShare)
             } else {
-                SkillEditor(skill: skill, editor: editor, shareBinding: shareBinding)
+                SkillEditor(skill: skill, editor: editor, onShare: onShare)
             }
         }
         .onChange(of: files.map { $0.path + "\u{0}" + $0.text }, initial: true) {
@@ -479,11 +490,12 @@ private struct SkillIdentityHeader: View {
     }
 
     /// The name's live checks: Agent Skills naming, its folder, and a clash
-    /// with another skill apps get.
+    /// with another skill apps get. Nothing when all is well.
     private var nameChecks: [Check] {
         let name = editor.name
         if editor.isReadOnly {
-            // The served copy's name, a clash rename included.
+            // The served copy's name, which differs only after a clash rename.
+            guard name != skill.name else { return [] }
             let state = appModel.skillState(skill)
             return state == .served
                 ? [Check(text: "Apps know this skill as \(name).", role: .ready)]
@@ -508,9 +520,6 @@ private struct SkillIdentityHeader: View {
                 role: .attention
             ))
         }
-        if checks.isEmpty {
-            checks.append(Check(text: "Apps know this skill as \(name).", role: .ready))
-        }
         return checks
     }
 
@@ -520,13 +529,12 @@ private struct SkillIdentityHeader: View {
         Binding(get: { editor.descriptionText }, set: { editor.setHeaderValue("description", to: $0) })
     }
 
+    /// The rail's first level carries the live count against the limit.
     private var descriptionField: some View {
-        let count = editor.descriptionText.count
-        let limit = Skill.maximumDescriptionCharacters
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Label("What an app reads before it loads this skill", systemImage: "text.magnifyingglass")
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Text("What an app reads before it loads this skill")
                 .font(TypeRamp.rowDetail.weight(.semibold))
-                .foregroundStyle(.indigo)
+                .foregroundStyle(.secondary)
             if editor.isReadOnly {
                 // The skill's author wrote this: plain text, never Markdown.
                 Text(verbatim: editor.descriptionText)
@@ -543,22 +551,12 @@ private struct SkillIdentityHeader: View {
                 .lineLimit(2...6)
                 .accessibilityLabel("Skill description")
             }
-            HStack {
-                Text(count == 0
-                    ? "Required. Without it, an app never knows when to use the skill."
-                    : "Every app keeps this in its assistant's context, so it decides when the skill is loaded.")
+            if editor.descriptionText.isEmpty {
+                Text("Required. Without it, an app never knows when to use the skill.")
                     .font(TypeRamp.truthNote)
-                    .foregroundStyle(count == 0 ? Color.orange : .secondary)
-                Spacer()
-                Text("\(count.formatted()) of \(limit.formatted())")
-                    .font(TypeRamp.truthNote)
-                    .foregroundStyle(count > limit ? Color.red : .secondary)
-                    .monospacedDigit()
+                    .foregroundStyle(.orange)
             }
         }
-        .padding(Space.s3)
-        .background(Color.indigo.opacity(0.06), in: AppShape.card)
-        .overlay(AppShape.card.stroke(Color.indigo.opacity(0.18)))
     }
 
     // MARK: Other entries
@@ -662,10 +660,6 @@ private struct SkillIdentityHeader: View {
                     .font(TypeRamp.rowDetail)
                     .foregroundStyle(.red)
                     .textSelection(.enabled)
-            } else {
-                Label("MacRemote reads this header exactly.", systemImage: StatusRole.ready.symbolName)
-                    .font(TypeRamp.truthNote)
-                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -811,13 +805,13 @@ private struct SkillDisclosureRail: View {
         VStack(spacing: 0) {
             Text("\(number)")
                 .font(TypeRamp.chip)
-                .foregroundStyle(.indigo)
+                .foregroundStyle(.secondary)
                 .frame(width: 20, height: 20)
-                .background(Color.indigo.opacity(0.13), in: Circle())
+                .background(.quaternary, in: Circle())
                 .padding(.top, Space.s2)
             if !isLast {
                 Rectangle()
-                    .fill(Color.indigo.opacity(0.25))
+                    .fill(.quaternary)
                     .frame(width: 2)
                     .frame(maxHeight: .infinity)
             }
@@ -883,8 +877,8 @@ private struct SkillDisclosureRail: View {
 
 // MARK: - Budget meter
 
-/// One size against its limit: the numbers and a bar that turns orange near
-/// the limit and red past it.
+/// One size against its limit: the numbers and a bar in the accent colour
+/// that turns orange near the limit and red past it.
 private struct BudgetMeter: View {
     enum Unit {
         case characters
@@ -921,7 +915,7 @@ private struct BudgetMeter: View {
 
     private var tint: Color {
         let share = Double(value) / Double(max(limit, 1))
-        return share > 1 ? .red : share > 0.85 ? .orange : .green
+        return share > 1 ? .red : share > 0.85 ? .orange : .accentColor
     }
 
     private var numbers: String {

@@ -100,7 +100,8 @@ struct ConnectionTailnetCard: View {
         case .starting:
             StateChip("Starting", role: .working)
         case .running:
-            StateChip("On your tailnet", role: .ready)
+            // The address below says it's on; a chip would repeat it.
+            EmptyView()
         case .reconnecting:
             StateChip("Reconnecting", role: .working)
             Text("Tailscale Serve stopped sharing the address. MacRemote is starting it again.")
@@ -161,15 +162,12 @@ struct ConnectionTailnetCard: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             HStack(spacing: Space.s2) {
                 monoLine(url.absoluteString)
-                Button("Copy", systemImage: "doc.on.doc") {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(url.absoluteString, forType: .string)
+                CopyButton(value: url.absoluteString, help: "Copy Address") {
                     appModel.appendLog(level: .info, "Copied the tailnet address for this Mac.")
                 }
                 .controlSize(.small)
             }
-            Text("Only devices on your tailnet can reach this address. Apps still sign in, and you approve each one on this Mac.")
+            Text("Apps still sign in, and you approve each one on this Mac.")
                 .font(TypeRamp.truthNote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

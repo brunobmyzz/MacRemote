@@ -183,19 +183,11 @@ private struct ConnectionProtectionsPopover: View {
         VStack(alignment: .leading, spacing: Space.s2) {
             Text("How MacRemote protects this Mac")
                 .font(TypeRamp.cardTitle)
-            Text("By design:")
-                .font(TypeRamp.rowDetail)
-                .foregroundStyle(.secondary)
             ForEach(Self.assurances, id: \.self) { assurance in
-                HStack(spacing: Space.s2) {
-                    Image(systemName: "checkmark.shield")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text(assurance)
-                        .font(.callout)
-                }
+                Text(assurance)
+                    .font(.callout)
             }
-            Text("These are design guarantees, not live checks — the Readiness rows carry the live status.")
+            Text("Built into MacRemote, not checked live.")
                 .font(TypeRamp.truthNote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -226,9 +218,11 @@ private struct ConnectionReadinessRowView: View {
                         .frame(width: 20)
                     Text(Self.title(for: row))
                         .font(.body)
-                    Text(statusWord)
-                        .font(TypeRamp.rowDetail)
-                        .foregroundStyle(statusTint)
+                    if status != .ready {
+                        Text(statusWord)
+                            .font(TypeRamp.rowDetail)
+                            .foregroundStyle(statusRole.tint)
+                    }
                     Text(detail)
                         .font(TypeRamp.rowDetail)
                         .foregroundStyle(.secondary)
@@ -272,38 +266,30 @@ private struct ConnectionReadinessRowView: View {
         status.title
     }
 
-    private var statusTint: Color {
+    private var statusRole: StatusRole {
         switch status {
-        case .ready: .green
-        case .checking: .blue
-        case .warning: .orange
-        case .blocked: .red
-        case .waiting: .secondary
+        case .ready: .ready
+        case .checking: .working
+        case .warning: .attention
+        case .blocked: .error
+        case .waiting: .off
         }
     }
 
-    private var symbolName: String {
-        switch row {
-        case .fullDiskAccess: "internaldrive"
-        case .privacyPermissions: "checkmark.shield"
-        case .localServer: "server.rack"
-        case .publicURL: "globe"
-        case .sharedTools: "wrench.and.screwdriver"
-        }
-    }
-
+    /// The row's state glyph (GUIDELINES §2 `ReadinessRow`): the glyph carries
+    /// the state, so the status word shows only when a row is not ready.
     @ViewBuilder
     private var glyph: some View {
-        let base = Image(systemName: symbolName)
-            .foregroundStyle(statusTint)
+        let base = Image(systemName: statusRole.symbolName)
+            .foregroundStyle(statusRole.tint)
             .accessibilityHidden(true)
         if reduceMotion {
             base
         } else {
-            // Signature moment 3: symbols sweep while checking, settle with a bounce.
+            // Signature moment 3: the glyph pulses while checking, settles with a bounce.
             base
                 .symbolEffect(
-                    .variableColor.iterative,
+                    .pulse,
                     options: .repeat(.continuous),
                     isActive: status == .checking
                 )
@@ -340,9 +326,9 @@ private struct ConnectionReadinessRowView: View {
             case .ready:
                 return check.isNeeded
                     ? "Required privacy services are ready"
-                    : "No shared tools need checked privacy access"
+                    : "No shared tool needs a privacy permission"
             case .checking:
-                return "Checking app-service access"
+                return "Checking privacy permissions"
             default:
                 return appModel.macOSPrivacyAccessReport.detail
             }
@@ -362,7 +348,7 @@ private struct ConnectionReadinessRowView: View {
         case .sharedTools:
             let summary = appModel.toolExposureSummary
             return check.status == .ready
-                ? "\(summary.total) shared: \(summary.readOnly) read-only, \(summary.gatedToolCount) ask first"
+                ? "\(summary.total) shared"
                 : "Share at least one tool before connecting an app"
         }
     }
@@ -402,13 +388,7 @@ private struct ConnectionReadinessRowView: View {
                 copyAllPaths: {
                     copyToPasteboard(appModel.fullDiskAccessReport.targets.map(\.path).joined(separator: "\n"))
                     appModel.appendLog(level: .info, "Copied all Full Disk Access target paths.")
-                },
-                copyFirstTarget: {
-                    guard let first = appModel.fullDiskAccessReport.targets.first else { return }
-                    copyTargetToPasteboard(first)
-                    appModel.appendLog(level: .info, "Copied Full Disk Access target: \(first.title).")
-                },
-                openConnectionReadiness: { appModel.revealReadinessRow(.fullDiskAccess) }
+                }
             ),
             onCopyTarget: { target in
                 copyTargetToPasteboard(target)
@@ -439,20 +419,20 @@ private struct ConnectionReadinessRowView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if !appModel.macOSPrivacyAccessReport.checkedRequirements.isEmpty {
-                HStack(spacing: Space.s1) {
-                    ForEach(appModel.macOSPrivacyAccessReport.checkedRequirements, id: \.self) { requirement in
-                        StateChip(requirement.title, systemImage: requirement.systemImage, role: .working)
-                    }
-                }
+            let checked = appModel.macOSPrivacyAccessReport.checkedRequirements
+            if !checked.isEmpty {
+                Text("Checks \(checked.map(\.title).formatted(.list(type: .and)))")
+                    .font(TypeRamp.rowDetail)
+                    .foregroundStyle(.secondary)
             }
 
             HStack(spacing: Space.s2) {
-                Button("Check Again", systemImage: "checkmark.shield") {
+                Button("Check Again") {
                     appModel.checkFullDiskAccess()
                 }
-                Button("Open Reminders Privacy", systemImage: "checklist") {
-                    openPrivacySettings(anchor: "Privacy_Reminders")
+                let link = PrivacySettingsLink(checked)
+                Button(link.title) {
+                    openPrivacySettings(anchor: link.anchor)
                 }
             }
         }
@@ -501,7 +481,7 @@ private struct ConnectionReadinessRowView: View {
             let summary = appModel.toolExposureSummary
             Text(summary.total == 0
                  ? "Nothing is shared yet — apps can't see any tools."
-                 : "\(summary.total) shared: \(summary.readOnly) read-only, \(summary.gatedToolCount) ask first, \(summary.destructive) destructive.")
+                 : "\(summary.readOnly) read-only, \(summary.gatedToolCount) ask first, \(summary.destructive) destructive.")
                 .font(TypeRamp.rowDetail)
                 .foregroundStyle(.secondary)
             Button("Open Tools") { appModel.selection = .tools }
@@ -532,5 +512,35 @@ private struct ConnectionReadinessRowView: View {
             return
         }
         NSWorkspace.shared.open(url)
+    }
+}
+
+// MARK: - Privacy Settings link
+
+/// Which Privacy & Security pane the Privacy Permissions row opens. One
+/// checked service with a known pane opens that pane by name; anything else
+/// opens Privacy & Security itself rather than naming the wrong service.
+struct PrivacySettingsLink: Equatable {
+    let title: String
+    let anchor: String
+
+    init(_ requirements: [ToolPermissionRequirement]) {
+        if requirements.count == 1, let anchor = Self.anchor(for: requirements[0]) {
+            title = "Open \(requirements[0].title) Privacy"
+            self.anchor = anchor
+        } else {
+            title = "Open Privacy Settings"
+            anchor = "Privacy"
+        }
+    }
+
+    private static func anchor(for requirement: ToolPermissionRequirement) -> String? {
+        switch requirement {
+        case .reminders: "Privacy_Reminders"
+        case .calendars: "Privacy_Calendars"
+        case .contacts: "Privacy_Contacts"
+        case .photos: "Privacy_Photos"
+        default: nil
+        }
     }
 }
