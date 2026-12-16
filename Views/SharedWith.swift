@@ -4,6 +4,8 @@ import SwiftUI
 /// and long names give way as space runs out.
 struct SharingButton: View {
     @Environment(AppModel.self) private var model
+    /// `.increased` on a selected row, where the accent color is the background.
+    @Environment(\.backgroundProminence) private var backgroundProminence
     let name: String
     let audience: SharingAudience?
     var compact = false
@@ -30,6 +32,11 @@ struct SharingButton: View {
         }
     }
 
+    private var captionStyle: AnyShapeStyle {
+        if backgroundProminence == .increased { return AnyShapeStyle(.primary) }
+        return audience == .off ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor)
+    }
+
     var body: some View {
         Button {
             showing = true
@@ -49,7 +56,7 @@ struct SharingButton: View {
                     .font(.caption2.weight(.semibold))
             }
             .font(TypeRamp.rowDetail)
-            .foregroundStyle(audience == .off ? Color.secondary : Color.accentColor)
+            .foregroundStyle(captionStyle)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -61,6 +68,8 @@ struct SharingButton: View {
                 showing = false
                 apply(choice)
             }
+            // The popover has its own background, not the selected row's.
+            .environment(\.backgroundProminence, .standard)
         }
     }
 }

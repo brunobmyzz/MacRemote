@@ -48,6 +48,7 @@ enum AppIconSize {
 /// Which tier answered is never shown — an app gets a picture, not a rank.
 struct ConnectedAppIconView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.backgroundProminence) private var backgroundProminence
 
     private let identity: ConnectedAppIdentity
     /// Icons the app supplied about itself, lowest precedence of the three.
@@ -106,9 +107,15 @@ struct ConnectedAppIconView: View {
                 Image(systemName: identity.fallbackSymbol)
                     .font(size.symbolFont)
                     .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isDimmed ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                    .foregroundStyle(symbolStyle)
             }
         }
+    }
+
+    /// The accent color is invisible on a selected row, which is filled with it.
+    private var symbolStyle: AnyShapeStyle {
+        if isDimmed { return AnyShapeStyle(.secondary) }
+        return backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint)
     }
 
     /// Real artwork already carries its own contrast, so increased-contrast
