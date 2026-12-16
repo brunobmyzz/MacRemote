@@ -159,7 +159,7 @@ final class LocalMCPServer: @unchecked Sendable {
     /// Returns the host name of the public link while it is up, or nil. Asked
     /// on every request, so it must be cheap and safe to call from any thread.
     typealias PublicHostProvider = @Sendable () -> String?
-    /// Returns `<name>:7443` while Tailscale Serve shares this server on the
+    /// Returns `<name>:<port>` while Tailscale Serve shares this server on the
     /// owner's tailnet (SPEC D93), or nil. Asked on every request, like
     /// `PublicHostProvider`.
     typealias TailnetHostProvider = @Sendable () -> String?

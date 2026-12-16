@@ -15,7 +15,7 @@ private func tailnetSummaryLine(appModel: AppModel) -> String {
     case .starting:
         return "Starting Tailscale Serve…"
     case .running(let url):
-        return "On · \(url.host() ?? url.absoluteString):\(TailnetService.port)"
+        return "On · \(url.host() ?? ""):\(url.port ?? 443)"
     case .reconnecting:
         return "Reconnecting to your tailnet…"
     case .unavailable(let problem):
@@ -41,6 +41,8 @@ struct ConnectionTailnetCard: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.openURL) private var openURL
     @Binding var isCollapsed: Bool
+    /// What the Port field says, until Change Port saves it.
+    @State private var portText = ""
 
     var body: some View {
         Card(
@@ -56,6 +58,9 @@ struct ConnectionTailnetCard: View {
             content: {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     sharingSwitch
+                    if appModel.isTailscaleInstalled {
+                        portRow
+                    }
                     if appModel.isTailnetSharingEnabled {
                         statusRow
                         if let url = appModel.tailnetMCPURL {
@@ -84,6 +89,45 @@ struct ConnectionTailnetCard: View {
                 .font(TypeRamp.truthNote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Port (D102)
+
+    private var portRow: some View {
+        let port = UInt16(portText.trimmingCharacters(in: .whitespaces))
+        let isChanged = port != appModel.tailnetPort
+        let isAllowed = port.map(TailnetService.canUse) ?? false
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            HStack(spacing: Space.s2) {
+                Text("Port")
+                TextField("Port", text: $portText, prompt: Text(verbatim: String(TailnetService.defaultPort)))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .frame(width: 72)
+                    .onSubmit { changePort(to: port) }
+                if isChanged {
+                    Button("Change Port") { changePort(to: port) }
+                        .disabled(!isAllowed)
+                }
+            }
+            if isChanged {
+                Text(isAllowed
+                     ? "This changes the address, so apps connected at the old one need the new one."
+                     : "Choose a port from 1024 to 65535. Tailscale can make 8443 and 10000 public, so MacRemote doesn't use them.")
+                    .font(TypeRamp.truthNote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onChange(of: appModel.tailnetPort, initial: true) { _, saved in
+            portText = String(saved)
+        }
+    }
+
+    private func changePort(to port: UInt16?) {
+        if let port {
+            appModel.setTailnetPort(port)
         }
     }
 
@@ -133,6 +177,9 @@ struct ConnectionTailnetCard: View {
                 Button("Open Tailscale Admin") { openURL(TailnetService.adminDNSURL) }
             case .serveNotEnabled(let url):
                 Button("Open Tailscale Admin") { openURL(url ?? TailnetService.adminURL) }
+            case .portInUse(_, nextFree: let free?):
+                // A plain string: an interpolated number would read "7,444".
+                Button("Use Port " + String(free)) { appModel.setTailnetPort(free) }
             default:
                 EmptyView()
             }
@@ -222,8 +269,8 @@ private extension TailnetProblem {
         case .notInstalled: "Tailscale isn't installed"
         case .notConnected: "Tailscale isn't connected"
         case .noHTTPSCertificate: "HTTPS certificates are off"
-        case .portInUse: "port 7443 is in use"
-        case .funnelOn: "Funnel is on for port 7443"
+        case .portInUse(let port, _): "port \(port) is in use"
+        case .funnelOn(let port): "Funnel is on for port \(port)"
         case .unreadableAnswer: "couldn't read Tailscale's answer"
         case .serveNotEnabled: "Tailscale Serve isn't turned on"
         case .didNotStart: "Tailscale Serve didn't start"

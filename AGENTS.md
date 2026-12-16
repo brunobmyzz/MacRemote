@@ -15,7 +15,7 @@ to pre-redesign patterns:
 
 - `docs/design/DESIGN-SPEC.md` — information architecture, every page's layout,
   onboarding flow, the parity mapping (§7), and the binding decision log (§1.2,
-  decisions D1–D101). When in doubt about *what* a screen does, this wins.
+  decisions D1–D102). When in doubt about *what* a screen does, this wins.
   Removing a feature is allowed when the decision log records it.
 - `docs/design/DESIGN-GUIDELINES.md` — the living rulebook: design tokens,
   component library, the Liquid Glass usage map, and the copy glossary. When in
@@ -88,10 +88,11 @@ pass a tether executable from tests.
 The Tailscale command is app infrastructure too (`TailnetService`, D93). It is
 looked for only at its fixed paths (`TailnetService.commandPaths`), never in
 `ExecutableLocator.searchDirectories`, never as a tool or preset. MacRemote runs
-`tailscale serve --https=7443 http://127.0.0.1:<port>` in the foreground as its
+`tailscale serve --https=<port> http://127.0.0.1:<port>` in the foreground as its
 own child, with a tether and a child record (`tailnet-helper.json`). Never add
 `--bg`, Funnel, `serve reset`, or a `--yes` that replaces another mount, and
-keep the port one Funnel can't publish. When testing, never run a `tailscale`
+keep the port one Funnel can't publish: the owner may choose it (D102,
+`TailnetService.canUse`), and it never changes by itself. When testing, never run a `tailscale`
 command that changes the owner's Serve configuration; the tests use a fake
 `tailscale` script.
 

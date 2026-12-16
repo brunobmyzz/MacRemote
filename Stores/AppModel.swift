@@ -263,6 +263,9 @@ final class AppModel {
     /// While it is on, Tailscale Serve shares the local server whenever it
     /// runs.
     private(set) var isTailnetSharingEnabled: Bool
+    /// The port in the tailnet address (SPEC D102). Only the owner changes
+    /// it: apps save the address, so it never moves by itself.
+    private(set) var tailnetPort: UInt16
     /// Turning the switch on asks first; Connection shows the question.
     var tailnetConfirmationRequested = false
     /// Whether the Tailscale command is on this Mac. Read at launch, on each
@@ -357,6 +360,7 @@ final class AppModel {
     private static let dockIconEnabledKey = "MacRemote.dockIconEnabled"
     private static let warnBeforeQuitWhileSharingKey = "MacRemote.warnBeforeQuitWhileSharing"
     private static let tailnetSharingEnabledKey = "MacRemote.tailnet.enabled"
+    private static let tailnetPortKey = "MacRemote.tailnet.port"
     private static let setupChecklistEnabledKey = "MacRemote.setupChecklistEnabled"
     private static let goPublicAtLaunchHostnameKey = "MacRemote.goPublicAtLaunch.hostname"
     private static let startServerAtLaunchKey = "MacRemote.startServerAtLaunch"
@@ -444,6 +448,7 @@ final class AppModel {
         upstreamOAuthStore: MCPUpstreamOAuthStore = .shared,
         upstreamOAuthClient: MCPUpstreamOAuthClient? = nil,
         cliScanner: LocalCLIScanner = LocalCLIScanner(),
+        locateTailscale: @escaping @Sendable () -> String? = TailnetService.installedCommandPath,
         provenanceInspector: any ToolProvenanceInspecting = SecStaticCodeProvenanceInspector(),
         cloudflaredManager: CloudflaredManager? = nil,
         cloudflareRunTokenStore: CloudflareRunTokenStore? = nil,
@@ -475,13 +480,16 @@ final class AppModel {
             tetherExecutableURL: helperTetherExecutableURL
         )
         self.tailnetService = TailnetService(
+            locateCommand: locateTailscale,
             childRecord: HelperChildRecord(
                 url: toolStore.fileURL.deletingLastPathComponent().appendingPathComponent("tailnet-helper.json")
             ),
             tetherExecutableURL: helperTetherExecutableURL
         )
         self.isTailnetSharingEnabled = userDefaults.bool(forKey: Self.tailnetSharingEnabledKey)
-        self.isTailscaleInstalled = TailnetService.installedCommandPath() != nil
+        self.tailnetPort = UInt16(exactly: userDefaults.integer(forKey: Self.tailnetPortKey))
+            .flatMap { TailnetService.canUse($0) ? $0 : nil } ?? TailnetService.defaultPort
+        self.isTailscaleInstalled = locateTailscale() != nil
         self.cloudflareService = CloudflareService(executablePath: { name in
             name == "cloudflared"
                 ? helperManager.resolvedExecutablePath()
@@ -5163,6 +5171,18 @@ final class AppModel {
         setTailnetSharing(true)
     }
 
+    /// Change Port and Use Port on the card. While MacRemote is sharing, it
+    /// stops the old address and starts the new one.
+    func setTailnetPort(_ port: UInt16) {
+        guard port != tailnetPort, TailnetService.canUse(port) else { return }
+        tailnetPort = port
+        userDefaults.set(Int(port), forKey: Self.tailnetPortKey)
+        appendLog(level: .info, "The tailnet address now uses port \(port). Apps connected at the old address need the new one.")
+        guard tailnetSharedPort != nil else { return }
+        stopTailnetSharing()
+        reconcileTailnetSharing()
+    }
+
     /// Try Again on the card: checks Tailscale now instead of at the next
     /// automatic retry.
     func retryTailnetSharing() {
@@ -5209,6 +5229,7 @@ final class AppModel {
         setTailnetStatus(.starting)
         tailnetService.activate(
             port: port,
+            httpsPort: tailnetPort,
             onStatus: { [weak self] status in
                 Task { @MainActor in
                     guard let self, generation == self.tailnetGeneration else { return }

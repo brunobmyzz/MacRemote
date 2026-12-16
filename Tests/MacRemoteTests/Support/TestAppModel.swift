@@ -1,7 +1,8 @@
 import Foundation
 @testable import MacRemote
 
-/// Models under test must not probe the login Keychain or the installed helper.
+/// Models under test must not probe the login Keychain, the installed helper,
+/// or this Mac's Tailscale.
 /// Pass a credential store explicitly when a test needs it to survive a reload.
 @MainActor
 func makeTestAppModel(
@@ -11,6 +12,7 @@ func makeTestAppModel(
     connectorHeaderTokenStore: OAuthClientCredentialStore? = nil,
     localMCPScanner: LocalMCPScanner = LocalMCPScanner(),
     cliScanner: LocalCLIScanner = LocalCLIScanner(),
+    locateTailscale: @escaping @Sendable () -> String? = { nil },
     provenanceInspector: any ToolProvenanceInspecting = SecStaticCodeProvenanceInspector(),
     cloudflaredManager: CloudflaredManager? = nil,
     cloudflareRunTokenStore: CloudflareRunTokenStore? = nil,
@@ -37,6 +39,7 @@ func makeTestAppModel(
         ),
         localMCPScanner: localMCPScanner,
         cliScanner: cliScanner,
+        locateTailscale: locateTailscale,
         provenanceInspector: provenanceInspector,
         cloudflaredManager: cloudflaredManager ?? makeIsolatedCloudflaredManager(),
         cloudflareRunTokenStore: cloudflareRunTokenStore ?? CloudflareRunTokenStore(

@@ -83,11 +83,11 @@ enum TailnetProblem: Error, Equatable, Sendable {
     case notInstalled
     case notConnected
     case noHTTPSCertificate
-    /// Something on this Mac already uses port 7443. MacRemote never
-    /// replaces it.
-    case portInUse
-    /// Funnel is on for port 7443, which would make the address public.
-    case funnelOn
+    /// Something on this Mac already uses the chosen port. MacRemote never
+    /// replaces it. Carries the next port nothing uses, when there is one.
+    case portInUse(UInt16, nextFree: UInt16?)
+    /// Funnel is on for the chosen port, which would make the address public.
+    case funnelOn(UInt16)
     /// Tailscale's answer was not in a shape MacRemote knows.
     case unreadableAnswer
     /// Serve is not turned on for the tailnet. Carries the link Tailscale
@@ -105,10 +105,10 @@ enum TailnetProblem: Error, Equatable, Sendable {
             "Tailscale isn't connected. Open Tailscale and sign in."
         case .noHTTPSCertificate:
             "Your tailnet doesn't have HTTPS certificates. Turn on MagicDNS and HTTPS Certificates on the DNS page of the Tailscale admin console."
-        case .portInUse:
-            "Port 7443 is already in use on this Mac's tailnet address, so MacRemote left it alone."
-        case .funnelOn:
-            "Funnel is on for port 7443, which would make the address public, so MacRemote didn't start."
+        case .portInUse(let port, _):
+            "Port \(port) is already in use on this Mac, so MacRemote left it alone."
+        case .funnelOn(let port):
+            "Funnel is on for port \(port), which would make the address public, so MacRemote didn't start."
         case .unreadableAnswer:
             "MacRemote couldn't read Tailscale's answer, so it didn't start."
         case .serveNotEnabled:

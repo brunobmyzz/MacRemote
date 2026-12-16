@@ -47,7 +47,7 @@ Core boundaries:
   sets (`CF-Connecting-IP` included) is caller-controlled;
 - the `tailscale` command (at a fixed path, with an exact argument list) to
   Tailscale's serve configuration, which MacRemote reads and never changes
-  beyond its own foreground mount on port 7443;
+  beyond its own foreground mount on the owner's chosen port (7443 by default);
 - Cloudflare's release CDN to the MacRemote-owned helper directory
   (`~/Library/Application Support/MacRemote/CloudflaredHelper/`), and from that
   directory to a launched process;

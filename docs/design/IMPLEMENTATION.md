@@ -85,7 +85,7 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 | `ConnectionHero.swift` | **The one custom-glass component** (`GlassEffectContainer`); pure (`ConnectionHeroState`/`ConnectionHeroActions`/`isCompact`) so onboarding reuses it | §4.1 |
 | `ConnectionReadinessCard.swift` | Real five-row readiness card (`AppModel.connectionReadiness`); rows expandable in every state (D1) | §4.2 |
 | `ConnectionAddressCard.swift` | Instant Link / Your Domain, ordered sign-in (Wrangler or pasted token) → domain load → domain/subdomain → deploy flow, `DeployStageList`, AppKit-backed secure token field (AutoFill disabled for opaque API credentials); also **defines `CloudflaredHelperSetup`**, the shared managed-helper offer that `WelcomeView` reuses | §4.3 |
-| `ConnectionTailnetCard.swift` | `ConnectionTailnetTile` + `ConnectionTailnetCard` (D93): the **Share on Your Tailnet** switch, a state chip, the tailnet address with **Copy**, the **Connect from another Mac** commands, and each problem's sentence and fix; `tailnetSummaryLine` is shared by the tile and the collapsed card | §4.4 |
+| `ConnectionTailnetCard.swift` | `ConnectionTailnetTile` + `ConnectionTailnetCard` (D93): the **Share on Your Tailnet** switch, the **Port** field (D102), a state chip, the tailnet address with **Copy**, the **Connect from another Mac** commands, and each problem's sentence and fix; `tailnetSummaryLine` is shared by the tile and the collapsed card | §4.4 |
 | `ToolsView.swift` | The Tools page (D63): an `HStack` of the source column and one page per source; filter chips, Group By, category/source/capability sections, server sections with **Open**, the candidate tool preview, the All MCP Servers scan status, Scan, **Add MCP Server…** (D94), Add ▾ (Add from Library… / Add MCP Server… / Scan for MCP Servers), the Remove Server confirmation (`ServerRemovalRequest`). Multi-selection (D92): the keys and the bulk verbs act only on the selected tools drawn on the page (filter chip, search, open sections; `ToolMultiSelection.inView`), for one selected tool or many; the inspector still shows a lone selected tool whose row is out of view; a selected row's context menu offers **Share N Tools** / **Stop Sharing N Tools** / **Remove N Tools…**, ⌫ asks once, the "Remove N tools?" confirmation removes the set captured when it opened (`deleteUserTools(ids:)`), and ⌃⌘S / ⌘D / ⌘⏎ act only on a single selected tool | §5.1, D92 |
 | `ToolsSourceColumn.swift` | `ToolsSource` (persisted selection), the source list, `MCPServerStatus` (chip + column glyph per state) | §5.1, D63 |
 | `ToolsServerHeader.swift` | `ToolsPageHeader` plus the imported-server and candidate pages: Sign In…/Sign Out (D62), Refresh, sharing picker, Import, endpoint, progress, errors; the More menu's **Remove Server…** on a server from MacRemote's own list (D94) | §5.1, D62/D63/D94 |
@@ -165,7 +165,9 @@ Approval window, and onboarding alike.
   (read at launch, on activation, and by `refreshTailscaleInstalled()`, never
   while a view draws), `requestTailnetSharing(_:)` (on: opens Connection and
   sets `tailnetConfirmationRequested`; off: stops at once),
-  `confirmTailnetSharing()`, and `retryTailnetSharing()`. Serve starts after
+  `confirmTailnetSharing()`, `retryTailnetSharing()`, and `tailnetPort` with
+  `setTailnetPort(_:)` (D102, saved as `MacRemote.tailnet.port`; a saved value
+  `TailnetService.canUse` refuses reads as 7443). Serve starts after
   the server is running and stops before its listener: both server stop
   paths chain `localServer.stop()` after `TailnetService.deactivate()`, and
   `ensureLocalServerRunning()` already waits for that task.
@@ -439,9 +441,10 @@ beside it (D93).
   Registration through the public `/authorize`, `/token`, and `/register`
   routes.
 - **Tailnet (D93):** while **Share on Your Tailnet** is on and the server runs,
-  `Services/TailnetService.swift` runs `tailscale serve --https=7443
+  `Services/TailnetService.swift` runs `tailscale serve --https=<port>
   http://127.0.0.1:<port>` in the foreground, so devices on the owner's
-  tailnet reach the same server at `https://<name>.<tailnet>.ts.net:7443/mcp`
+  tailnet reach the same server at `https://<name>.<tailnet>.ts.net:<port>/mcp`
+  (7443 unless the owner chose another port, D102)
   with the same sign-in, approval, tool policy, and rate limits as the public
   link.
 
@@ -809,11 +812,15 @@ never a tool or preset.
   (`notConnected`, `noHTTPSCertificate`, `unreadableAnswer`);
   `servePort(_:host:fromServeStatus:)` gives a `ServePortState` (`free`,
   `funnel`, `used`, `proxying(target)`), or nil for an answer it can't read;
-  `startProblem(fromServeOutput:)` names why a start failed (`portInUse`,
+  `startProblem(fromServeOutput:port:)` names why a start failed (`portInUse(port, nextFree:)`,
   `serveNotEnabled(link)`, `didNotStart(detail:)`).
-- **Lifecycle.** `activate(port:onStatus:onLog:)` starts a supervisor task (a
-  new call waits for the previous one to finish). It checks the node and the
-  port, launches `serve --https=7443 http://127.0.0.1:<port>`, attaches a
+- **Port.** `canUse(_:)` is the rule for a port the owner may choose, and
+  `funnelPorts` the three it never may. Before a start, a port counts as used
+  when serve status says so or `isUsedByAnotherProgram(_:)` can't bind it on
+  every address; `nextFreePort` applies both to the ports after it.
+- **Lifecycle.** `activate(port:httpsPort:onStatus:onLog:)` starts a supervisor
+  task (a new call waits for the previous one to finish). It checks the node and
+  the port, launches `serve --https=<httpsPort> http://127.0.0.1:<port>`, attaches a
   `HelperTether`, saves the child record, and reports `.running(url)` only
   once serve status shows the mount, polling for up to 10 seconds. While it
   runs it checks the process every half second and serve status about once a
@@ -822,14 +829,16 @@ never a tool or preset.
   seconds, or at once on `retryNow()`. `deactivate()` cancels the supervisor
   and returns after Serve has exited (SIGTERM, then SIGKILL after 2 seconds).
   `stopForQuit(grace:)` does the same synchronously with a 1 second grace.
-  `servedHost()` returns `<name>:7443` while the serve process runs.
+  `servedHost()` returns `<name>:<httpsPort>` while the serve process runs.
 - **Server.** `LocalMCPServer(tailnetHost:)` takes `servedHost()`. A request
   whose Host is exactly that value is served with base
-  `https://<name>:7443`. Its per-caller key is the last entry of
+  `https://<name>:<httpsPort>`. Its per-caller key is the last entry of
   `X-Forwarded-For` (`LocalMCPServer.tailnetCaller(forwardedFor:)`), never
   `CF-Connecting-IP`; every other remote request keeps `publicCaller(address:)`.
 - **Tests.** `Tests/MacRemoteTests/TailnetServiceTests.swift` covers the
-  parsers and runs the lifecycle against a fake `tailscale` script;
+  parsers and runs the lifecycle, and a port change through `AppModel`, against
+  a fake `tailscale` script. Models under test get `locateTailscale: { nil }`
+  from `makeTestAppModel`, so none finds this Mac's Tailscale;
   `LocalMCPServerTests` covers the tailnet Host, its metadata, and its rate
   limit.
 

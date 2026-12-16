@@ -10,7 +10,7 @@ MacRemote has three connection paths:
   hostname to that loopback server for ChatGPT, Anthropic, and other remote MCP
   clients.
 - **Tailnet sharing (D93):** while the owner turns it on, Tailscale Serve
-  forwards `https://<this-mac>.<tailnet>.ts.net:7443` to the same loopback
+  forwards `https://<this-mac>.<tailnet>.ts.net:<port>` to the same loopback
   server, for devices on the owner's tailnet only. Nothing is public.
 
 Those are the product. There is no fourth transport mode, and the app runs each
@@ -164,7 +164,7 @@ for approval.
 The server answers only for hosts it serves. A request's `Host` must be this
 Mac's loopback address with the server's port (`127.0.0.1`, `localhost`, or
 `[::1]`), the public link's host while the link is up, or the tailnet address's
-host and port (`<name>.<tailnet>.ts.net:7443`, exactly) while Tailscale Serve
+host and port (`<name>.<tailnet>.ts.net:<port>`, exactly) while Tailscale Serve
 shares the server. `TunnelService` and `TailnetService` report those hosts;
 `LocalMCPServer` asks for them on every request. Any other
 `Host`, or none, gets `421 Misdirected Request` before routing. This stops a
@@ -304,26 +304,28 @@ or in-process rate limiting.
 D93 adds one switch, **Share on Your Tailnet**, off by default and confirmed
 before it turns on. While it is on and the local server runs,
 `Services/TailnetService.swift` runs
-`tailscale serve --https=7443 http://127.0.0.1:<server port>` as MacRemote's
-own child process. The rules it follows, and why:
+`tailscale serve --https=<port> http://127.0.0.1:<server port>` as MacRemote's
+own child process. The port is 7443 unless the owner chose another (D102). The rules it follows, and why:
 
 - **Foreground only, never `--bg`.** Tailscale removes a foreground mount the
   moment its process exits, even after SIGKILL, so the address lives exactly
   as long as MacRemote wants it. A `--bg` mount is saved in Tailscale's
   configuration and would outlive a crash.
 - **Never Funnel.** MacRemote never runs `tailscale funnel` or passes a Funnel
-  option. Port 7443 is one Funnel cannot publish (it publishes only 443, 8443,
-  and 10000), so even a Funnel turned on by hand cannot make this address
-  public. If Tailscale reports Funnel on for `<name>:7443` anyway, MacRemote
+  option. Funnel publishes only 443, 8443, and 10000, and the owner can't
+  choose any of them (`TailnetService.canUse`), so even a Funnel turned on by
+  hand cannot make this address public. If Tailscale reports Funnel on for the
+  address anyway, MacRemote
   refuses to start, or stops.
 - **A port of its own, and refuse when it is taken.** Before starting,
-  MacRemote reads `tailscale serve status --json`. If anything uses port 7443
-  (a saved Web or TCP entry, or any foreground session, its own included), it
-  refuses and says so. It never replaces a mount and never runs
+  MacRemote reads `tailscale serve status --json`. If anything uses the
+  port (a saved Web or TCP entry, or any foreground session, its own included),
+  or a program on this Mac listens on it on every network address, it refuses,
+  says so, and offers the next free port. It never changes the port by itself. It never replaces a mount and never runs
   `serve reset`, so another app's Serve setup is never touched. Its own port
   also keeps OAuth discovery at the root of the origin.
 - **Confirm the mount before claiming it.** The address is shown as running
-  only after serve status shows a foreground session sending `<name>:7443` `/`
+  only after serve status shows a foreground session sending `<name>:<port>` `/`
   to `http://127.0.0.1:<server port>`, with Funnel off, within about 10
   seconds. Otherwise the child is stopped and the problem is shown.
 - **Check before start, fail closed.** Tailscale must be installed (at a fixed

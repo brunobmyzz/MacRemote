@@ -97,9 +97,9 @@ enum TailscaleAnswer {
 
     /// Why a serve process that never confirmed its address failed, from
     /// what it printed.
-    static func startProblem(fromServeOutput output: String) -> TailnetProblem {
+    static func startProblem(fromServeOutput output: String, port: UInt16) -> TailnetProblem {
         if output.localizedCaseInsensitiveContains("listener already exists") {
-            return .portInUse
+            return .portInUse(port, nextFree: nil)
         }
         if let match = output.firstMatch(of: /https:\/\/login\.tailscale\.com\/f\/serve\?[^\s"']+/) {
             return .serveNotEnabled(URL(string: String(match.output)))
@@ -155,19 +155,22 @@ enum TailscaleAnswer {
 
 /// Shares the local server on the owner's tailnet with Tailscale Serve.
 ///
-/// While active it runs `tailscale serve --https=7443 http://127.0.0.1:<port>`
-/// in the foreground as its own child, so the tailnet address exists only
-/// while MacRemote holds the port: Tailscale removes a foreground mount the
-/// moment its process exits, even after SIGKILL. Never `--bg`, never Funnel.
-/// Port 7443 is one Funnel cannot publish, and a port of its own touches no
-/// other app's Serve mounts. Before it starts it checks Tailscale, refuses a
-/// port anything else uses, and reports running only after Serve's own status
-/// shows the mount. Like Cloudflare's helper, the child has a tether and a
-/// child record, so it never outlives the app.
+/// While active it runs `tailscale serve --https=<httpsPort>
+/// http://127.0.0.1:<port>` in the foreground as its own child, so the tailnet
+/// address exists only while MacRemote holds the port: Tailscale removes a
+/// foreground mount the moment its process exits, even after SIGKILL. Never
+/// `--bg`, never Funnel. The owner may choose the HTTPS port (SPEC D102), but
+/// only one Funnel cannot publish, and a port of its own touches no other
+/// app's Serve mounts. Before it starts it checks Tailscale, refuses a port
+/// anything else uses, and reports running only after Serve's own status shows
+/// the mount. Like Cloudflare's helper, the child has a tether and a child
+/// record, so it never outlives the app.
 final class TailnetService: @unchecked Sendable {
-    /// The HTTPS port the tailnet address uses. Funnel publishes only 443,
-    /// 8443, and 10000, so turning Funnel on can never make it public.
-    static let port: UInt16 = 7443
+    /// The HTTPS port the tailnet address uses until the owner chooses another.
+    static let defaultPort: UInt16 = 7443
+    /// The only ports Funnel publishes. MacRemote never uses one, so turning
+    /// Funnel on can never make the address public.
+    static let funnelPorts: Set<UInt16> = [443, 8443, 10000]
     static let downloadURL = URL(string: "https://tailscale.com/download/mac")!
     static let adminDNSURL = URL(string: "https://login.tailscale.com/admin/dns")!
     static let adminURL = URL(string: "https://login.tailscale.com/admin")!
@@ -234,6 +237,49 @@ final class TailnetService: @unchecked Sendable {
         self.timing = timing
     }
 
+    /// Whether the owner may choose this port for the tailnet address. Ports
+    /// below 1024 belong to macOS services such as Remote Login.
+    static func canUse(_ port: UInt16) -> Bool {
+        port >= 1024 && !funnelPorts.contains(port)
+    }
+
+    /// Held while `isUsedByAnotherProgram` holds a port, so two checks at the
+    /// same moment never take each other for another program.
+    private static let portCheckLock = NSLock()
+
+    /// True when a program on this Mac listens on the port on every network
+    /// address. Serve would take its tailnet visitors away from it. The check
+    /// takes the port for an instant and lets it go.
+    static func isUsedByAnotherProgram(_ port: UInt16) -> Bool {
+        portCheckLock.lock()
+        defer { portCheckLock.unlock() }
+        func bindFails<Address>(_ family: Int32, _ address: Address) -> Bool {
+            let descriptor = socket(family, SOCK_STREAM, 0)
+            guard descriptor >= 0 else { return false }
+            defer { close(descriptor) }
+            var on: Int32 = 1
+            let size = socklen_t(MemoryLayout<Int32>.size)
+            // Ignores closed connections and listeners on one address only.
+            setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &on, size)
+            if family == AF_INET6 {
+                setsockopt(descriptor, IPPROTO_IPV6, IPV6_V6ONLY, &on, size)
+            }
+            let failed = withUnsafeBytes(of: address) { bytes in
+                bind(descriptor, bytes.assumingMemoryBound(to: sockaddr.self).baseAddress, socklen_t(bytes.count)) != 0
+            }
+            return failed && errno == EADDRINUSE
+        }
+        var anyIPv4 = sockaddr_in()
+        anyIPv4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        anyIPv4.sin_family = sa_family_t(AF_INET)
+        anyIPv4.sin_port = port.bigEndian
+        var anyIPv6 = sockaddr_in6()
+        anyIPv6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        anyIPv6.sin6_family = sa_family_t(AF_INET6)
+        anyIPv6.sin6_port = port.bigEndian
+        return bindFails(AF_INET, anyIPv4) || bindFails(AF_INET6, anyIPv6)
+    }
+
     static func installedCommandPath() -> String? {
         commandPaths.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
@@ -257,7 +303,7 @@ final class TailnetService: @unchecked Sendable {
         locateCommand() != nil
     }
 
-    /// `<name>:7443` while the serve process runs, else nil. The local server
+    /// `<name>:<port>` while the serve process runs, else nil. The local server
     /// asks on every request, from its own queue, to decide whether a Host
     /// belongs to this Mac.
     func servedHost() -> String? {
@@ -274,17 +320,18 @@ final class TailnetService: @unchecked Sendable {
         childRecord?.stopLeftover() ?? false
     }
 
-    /// Shares the server on `port` until `deactivate`. Status and Activity
-    /// lines arrive through the handlers, from any thread. Calling it again
-    /// replaces the earlier sharing once that has stopped.
-    func activate(port: UInt16, onStatus: @escaping StatusHandler, onLog: @escaping LogHandler) {
+    /// Shares the server on `port` at the tailnet address's `httpsPort` until
+    /// `deactivate`. Status and Activity lines arrive through the handlers,
+    /// from any thread. Calling it again replaces the earlier sharing once
+    /// that has stopped.
+    func activate(port: UInt16, httpsPort: UInt16, onStatus: @escaping StatusHandler, onLog: @escaping LogHandler) {
         lock.withLock {
             let previous = supervisor
             previous?.cancel()
             wakeRequested = false
             supervisor = Task.detached { [self] in
                 await previous?.value
-                await supervise(port: port, report: onStatus, log: onLog)
+                await supervise(port: port, httpsPort: httpsPort, report: onStatus, log: onLog)
             }
         }
     }
@@ -334,7 +381,7 @@ final class TailnetService: @unchecked Sendable {
     /// working, until cancelled. A failed start check is retried every
     /// `retryInterval`; a lost address after a backoff that doubles to
     /// `longestBackoff`. Always ends with the serve process stopped.
-    private func supervise(port: UInt16, report: StatusHandler, log: LogHandler) async {
+    private func supervise(port: UInt16, httpsPort: UInt16, report: StatusHandler, log: LogHandler) async {
         let target = "http://127.0.0.1:\(port)"
         var losses = 0
         var problem: TailnetProblem?
@@ -343,7 +390,7 @@ final class TailnetService: @unchecked Sendable {
             if problem == nil {
                 report(losses == 0 ? .starting : .reconnecting(attempt: losses))
             }
-            let started = await start(target: target)
+            let started = await start(target: target, httpsPort: httpsPort)
             guard !Task.isCancelled else { break supervising }
             switch started {
             case .failure(let found):
@@ -359,7 +406,7 @@ final class TailnetService: @unchecked Sendable {
                 report(.running(running.url))
                 log(.info, "MacRemote is on your tailnet at \(running.url.absoluteString).")
                 let since = ContinuousClock.now
-                let lost = await watch(running.process, host: running.host, target: target)
+                let lost = await watch(running, target: target)
                 await stopServe()
                 guard let lost, !Task.isCancelled else { break supervising }
                 // A run that lasted a while starts the backoff over.
@@ -375,13 +422,14 @@ final class TailnetService: @unchecked Sendable {
     private struct RunningServe {
         let process: ServeProcess
         let host: String
+        let httpsPort: UInt16
         let url: URL
     }
 
     /// One start: check Tailscale, refuse a port in use, launch the serve
     /// process, and wait until Serve's status shows the mount. Any failure
     /// leaves nothing running.
-    private func start(target: String) async -> Result<RunningServe, TailnetProblem> {
+    private func start(target: String, httpsPort: UInt16) async -> Result<RunningServe, TailnetProblem> {
         guard let executable = locateCommand() else {
             return .failure(.notInstalled)
         }
@@ -393,15 +441,21 @@ final class TailnetService: @unchecked Sendable {
         case .failure(let problem): return .failure(problem)
         case .success(let found): name = found
         }
-        let host = "\(name):\(Self.port)"
+        let host = "\(name):\(httpsPort)"
         guard let url = URL(string: "https://\(host)/mcp") else {
             return .failure(.unreadableAnswer)
         }
-        switch await serveState(executable: executable, host: host) {
-        case nil: return .failure(.unreadableAnswer)
-        case .funnel: return .failure(.funnelOn)
-        case .used, .proxying: return .failure(.portInUse)
-        case .free: break
+        guard let serveStatus = await command(executable, ["serve", "status", "--json"]),
+              let state = TailscaleAnswer.servePort(httpsPort, host: host, fromServeStatus: serveStatus) else {
+            return .failure(.unreadableAnswer)
+        }
+        switch state {
+        case .funnel:
+            return .failure(.funnelOn(httpsPort))
+        case .free where !Self.isUsedByAnotherProgram(httpsPort):
+            break
+        case .free, .used, .proxying:
+            return .failure(.portInUse(httpsPort, nextFree: Self.nextFreePort(after: httpsPort, serveStatus: serveStatus)))
         }
         guard !Task.isCancelled else { return .failure(.didNotStart(detail: nil)) }
 
@@ -409,7 +463,7 @@ final class TailnetService: @unchecked Sendable {
         do {
             process = try ServeProcess(
                 executable: executable,
-                arguments: ["serve", "--https=\(Self.port)", target]
+                arguments: ["serve", "--https=\(httpsPort)", target]
             )
         } catch {
             return .failure(.didNotStart(detail: error.localizedDescription))
@@ -428,19 +482,19 @@ final class TailnetService: @unchecked Sendable {
         while !Task.isCancelled {
             guard process.isRunning else {
                 await stopServe()
-                return .failure(TailscaleAnswer.startProblem(fromServeOutput: process.output))
+                return .failure(TailscaleAnswer.startProblem(fromServeOutput: process.output, port: httpsPort))
             }
-            let state = await serveState(executable: executable, host: host)
+            let state = await serveState(executable: executable, host: host, httpsPort: httpsPort)
             if state == .funnel {
                 await stopServe()
-                return .failure(.funnelOn)
+                return .failure(.funnelOn(httpsPort))
             }
             if let state, TailscaleAnswer.isServing(state, target: target) {
-                return .success(RunningServe(process: process, host: host, url: url))
+                return .success(RunningServe(process: process, host: host, httpsPort: httpsPort, url: url))
             }
             guard ContinuousClock.now < deadline else {
                 await stopServe()
-                return .failure(TailscaleAnswer.startProblem(fromServeOutput: process.output))
+                return .failure(TailscaleAnswer.startProblem(fromServeOutput: process.output, port: httpsPort))
             }
             try? await Task.sleep(for: timing.confirmInterval)
         }
@@ -448,23 +502,35 @@ final class TailnetService: @unchecked Sendable {
         return .failure(.didNotStart(detail: nil))
     }
 
-    private func serveState(executable: String, host: String) async -> ServePortState? {
+    private func serveState(executable: String, host: String, httpsPort: UInt16) async -> ServePortState? {
         guard let data = await command(executable, ["serve", "status", "--json"]) else { return nil }
-        return TailscaleAnswer.servePort(Self.port, host: host, fromServeStatus: data)
+        return TailscaleAnswer.servePort(httpsPort, host: host, fromServeStatus: data)
+    }
+
+    /// The first of the next 100 ports that the owner may choose and nothing
+    /// on this Mac uses.
+    private static func nextFreePort(after port: UInt16, serveStatus: Data) -> UInt16? {
+        (1...100).lazy
+            .compactMap { UInt16(exactly: Int(port) + $0) }
+            .first {
+                canUse($0)
+                    && TailscaleAnswer.servePort($0, host: "", fromServeStatus: serveStatus) == .free
+                    && !isUsedByAnotherProgram($0)
+            }
     }
 
     /// Waits while the address works. Returns why it stopped working, or nil
     /// when cancelled.
-    private func watch(_ process: ServeProcess, host: String, target: String) async -> String? {
+    private func watch(_ running: RunningServe, target: String) async -> String? {
         let executable = locateCommand()
         var lastCheck = ContinuousClock.now
         while !Task.isCancelled {
-            guard process.isRunning else {
+            guard running.process.isRunning else {
                 return "Tailscale Serve stopped."
             }
             if ContinuousClock.now - lastCheck >= timing.checkInterval {
                 lastCheck = .now
-                if let executable, let lost = await periodicLoss(executable: executable, host: host, target: target) {
+                if let executable, let lost = await periodicLoss(of: running, executable: executable, target: target) {
                     return lost
                 }
             }
@@ -477,10 +543,10 @@ final class TailnetService: @unchecked Sendable {
     /// nil. An answer that can't be read proves nothing, so it never counts:
     /// only a changed name, a node that is no longer ready, or a readable
     /// serve status without the mount (gone, or with Funnel on) is a loss.
-    private func periodicLoss(executable: String, host: String, target: String) async -> String? {
+    private func periodicLoss(of running: RunningServe, executable: String, target: String) async -> String? {
         if let data = await command(executable, ["status", "--json"]) {
             switch TailscaleAnswer.node(fromStatus: data) {
-            case .success(let name) where "\(name):\(Self.port)" != host:
+            case .success(let name) where "\(name):\(running.httpsPort)" != running.host:
                 return "This Mac's tailnet name changed."
             case .failure(let problem) where problem != .unreadableAnswer:
                 return problem.message
@@ -488,7 +554,7 @@ final class TailnetService: @unchecked Sendable {
                 break
             }
         }
-        if let state = await serveState(executable: executable, host: host),
+        if let state = await serveState(executable: executable, host: running.host, httpsPort: running.httpsPort),
            !TailscaleAnswer.isServing(state, target: target) {
             return "The tailnet address went away."
         }

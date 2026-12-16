@@ -79,10 +79,10 @@ struct TailnetServiceTests {
     }
 
     @Test func serveOutputNamesWhyAStartFailed() {
-        #expect(TailscaleAnswer.startProblem(fromServeOutput: "error: listener already exists for port 7443") == .portInUse)
+        #expect(TailscaleAnswer.startProblem(fromServeOutput: "error: listener already exists for port 7443", port: 7443) == .portInUse(7443, nextFree: nil))
         let link = "https://login.tailscale.com/f/serve?node=n123"
         #expect(
-            TailscaleAnswer.startProblem(fromServeOutput: "Serve is not enabled on your tailnet.\nTo enable, visit:\n\n         \(link)\n")
+            TailscaleAnswer.startProblem(fromServeOutput: "Serve is not enabled on your tailnet.\nTo enable, visit:\n\n         \(link)\n", port: 7443)
                 == .serveNotEnabled(URL(string: link))
         )
     }
@@ -97,7 +97,7 @@ struct TailnetServiceTests {
         let recorder = TailnetStatusRecorder()
         let service = fake.service()
 
-        service.activate(port: 4321, onStatus: { recorder.record($0) }, onLog: { _, _ in })
+        service.activate(port: 4321, httpsPort: 7443, onStatus: { recorder.record($0) }, onLog: { _, _ in })
         let running = await recorder.wait { if case .running = $0 { true } else { false } }
 
         #expect(running == .running(URL(string: "https://\(Self.host)/mcp")!))
@@ -118,12 +118,12 @@ struct TailnetServiceTests {
         defer { fake.remove() }
         let first = TailnetStatusRecorder()
         let service = fake.service()
-        service.activate(port: 4321, onStatus: { first.record($0) }, onLog: { _, _ in })
+        service.activate(port: 4321, httpsPort: 7443, onStatus: { first.record($0) }, onLog: { _, _ in })
         _ = await first.wait { if case .running = $0 { true } else { false } }
 
         let stopping = service.deactivate()
         let second = TailnetStatusRecorder()
-        service.activate(port: 4321, onStatus: { second.record($0) }, onLog: { _, _ in })
+        service.activate(port: 4321, httpsPort: 7443, onStatus: { second.record($0) }, onLog: { _, _ in })
         await stopping.value
 
         let running = await second.wait { if case .running = $0 { true } else { false } }
@@ -132,21 +132,114 @@ struct TailnetServiceTests {
         await service.deactivate().value
     }
 
-    /// Anything already on port 7443 is left alone: no serve process starts.
+    /// Anything already on the port is left alone: no serve process starts.
+    /// The port offered instead is one Serve doesn't use either.
     @Test func aPortInUseIsRefusedAndNothingStarts() async throws {
-        let taken = #"{"TCP":{"7443":{"HTTPS":true}}}"#
+        let taken = #"{"TCP":{"7443":{"HTTPS":true},"7444":{"HTTPS":true}}}"#
         let fake = try FakeTailscale(serve: taken)
         defer { fake.remove() }
         let recorder = TailnetStatusRecorder()
         let service = fake.service()
 
-        service.activate(port: 4321, onStatus: { recorder.record($0) }, onLog: { _, _ in })
+        service.activate(port: 4321, httpsPort: 7443, onStatus: { recorder.record($0) }, onLog: { _, _ in })
         let refused = await recorder.wait { if case .unavailable = $0 { true } else { false } }
         await service.deactivate().value
 
-        #expect(refused == .unavailable(.portInUse))
+        guard case .unavailable(.portInUse(7443, nextFree: let free?)) = refused else {
+            Issue.record("Expected port 7443 to be in use with another port to offer, got \(String(describing: refused))")
+            return
+        }
+        #expect(free > 7444)
         #expect(try fake.serveStatus() == taken)
         #expect(!fake.serveWasLaunched)
+    }
+
+    /// A port another program listens on, with nothing in Serve's status,
+    /// is refused too: Serve would take that program's tailnet visitors.
+    @Test func aPortAnotherProgramListensOnIsRefused() async throws {
+        let listener = socket(AF_INET6, SOCK_STREAM, 0)
+        defer { close(listener) }
+        var address = sockaddr_in6()
+        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address.sin6_family = sa_family_t(AF_INET6)
+        var size = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        let port = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer -> UInt16? in
+                guard bind(listener, pointer, size) == 0, listen(listener, 1) == 0,
+                      getsockname(listener, pointer, &size) == 0 else { return nil }
+                return 0
+            }
+        }.map { _ in UInt16(bigEndian: address.sin6_port) }
+        let taken = try #require(port)
+        let fake = try FakeTailscale(serve: "{}")
+        defer { fake.remove() }
+        let recorder = TailnetStatusRecorder()
+        let service = fake.service()
+
+        service.activate(port: 4321, httpsPort: taken, onStatus: { recorder.record($0) }, onLog: { _, _ in })
+        let refused = await recorder.wait { if case .unavailable = $0 { true } else { false } }
+        await service.deactivate().value
+
+        guard case .unavailable(.portInUse(taken, nextFree: _)) = refused else {
+            Issue.record("Expected port \(taken) to be in use, got \(String(describing: refused))")
+            return
+        }
+        #expect(!fake.serveWasLaunched)
+    }
+
+    // MARK: The owner's port (SPEC D102)
+
+    @Test func portsFunnelCanPublishAndSystemPortsAreNotOffered() {
+        for port: UInt16 in [22, 80, 443, 1023, 8443, 10000] {
+            #expect(!TailnetService.canUse(port))
+        }
+        for port: UInt16 in [1024, 7443, 7444, 65535] {
+            #expect(TailnetService.canUse(port))
+        }
+    }
+
+    /// Issue #30: 7443 belongs to another app. The owner picks another port,
+    /// sharing moves there at once, and the choice survives a relaunch.
+    @MainActor
+    @Test func changingThePortMovesSharingThereAndIsSaved() async throws {
+        let fake = try FakeTailscale(serve: "{}")
+        defer { fake.remove() }
+        let defaults = try #require(TestDefaults.suite("tailnet-port-\(UUID().uuidString)"))
+        let store = ToolRegistryStore(fileURL: fake.directory.appendingPathComponent("tools.json"))
+        let path = fake.executable.path
+        let model = makeTestAppModel(userDefaults: defaults, toolStore: store, locateTailscale: { path })
+        var draft = ToolDefinitionDraft()
+        draft.name = "Show Date"
+        draft.summary = "Prints the date."
+        draft.executablePath = "/bin/date"
+        #expect(model.addUserTool(from: draft) == nil)
+        func address(_ port: Int) -> URL { URL(string: "https://m5.tail1234.ts.net:\(port)/mcp")! }
+        func waitForAddress(_ url: URL) async {
+            for _ in 0..<500 where model.tailnetMCPURL != url {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
+        model.confirmTailnetSharing()
+        model.startLocalServer()
+        await waitForAddress(address(7443))
+        #expect(model.tailnetMCPURL == address(7443))
+
+        model.setTailnetPort(8443)
+        #expect(model.tailnetPort == 7443)
+        model.setTailnetPort(7500)
+        await waitForAddress(address(7500))
+        #expect(model.tailnetMCPURL == address(7500))
+        #expect(try !fake.serveStatus().contains("7443"))
+
+        model.stopLocalServer()
+        for _ in 0..<500 where try fake.serveStatus() != "{}" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(makeTestAppModel(userDefaults: defaults, toolStore: store).tailnetPort == 7500)
+        // A saved value that isn't an allowed port is the default again.
+        defaults.set(443, forKey: "MacRemote.tailnet.port")
+        #expect(makeTestAppModel(userDefaults: defaults, toolStore: store).tailnetPort == 7443)
     }
 
     /// A renamed Mac gets a new address: the minute check notices, and Serve
@@ -157,7 +250,7 @@ struct TailnetServiceTests {
         let recorder = TailnetStatusRecorder()
         let service = fake.service()
 
-        service.activate(port: 4321, onStatus: { recorder.record($0) }, onLog: { _, _ in })
+        service.activate(port: 4321, httpsPort: 7443, onStatus: { recorder.record($0) }, onLog: { _, _ in })
         _ = await recorder.wait { if case .running = $0 { true } else { false } }
         try fake.rename(to: "m5-renamed.tail1234.ts.net")
 
@@ -203,10 +296,11 @@ private struct FakeTailscale {
           printf '{"BackendState":"Running","Self":{"DNSName":"%s."},"CertDomains":["%s"]}' "$name" "$name" ;;
         "serve status")
           /bin/cat "$here/serve.json" ;;
-        "serve --https=7443")
+        "serve --https="*)
+          port="${2#--https=}"
           : > "$here/launched"
           trap 'printf "{}" > "$here/serve.json"; exit 0' TERM
-          printf '{"Foreground":{"s":{"TCP":{"7443":{"HTTPS":true}},"Web":{"%s:7443":{"Handlers":{"/":{"Proxy":"%s"}}}}}}}' "$name" "$3" > "$here/serve.json"
+          printf '{"Foreground":{"s":{"TCP":{"%s":{"HTTPS":true}},"Web":{"%s:%s":{"Handlers":{"/":{"Proxy":"%s"}}}}}}}' "$port" "$name" "$port" "$3" > "$here/serve.json"
           while :; do /bin/sleep 0.05; done ;;
         esac
         """#
