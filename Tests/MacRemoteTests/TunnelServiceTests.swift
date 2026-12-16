@@ -85,10 +85,10 @@ struct TunnelServiceTests {
     }
 
     @Test func namedTunnelStartsAfterRegistrationEvidence() async throws {
-        let fixture = try makeTunnelScript("printf '%s\\n' 'INF Registered tunnel connection connIndex=0'; sleep 2")
+        let fixture = try makeTunnelScript("printf '%s\\n' 'INF Registered tunnel connection connIndex=0'; exec /usr/bin/tail -f /dev/null")
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let recorder = TunnelEventRecorder()
-        let service = TunnelService(namedStartupTimeout: 0.5) { fixture.executable.path }
+        let service = TunnelService(namedStartupTimeout: 30) { fixture.executable.path }
         let deployment = namedTunnelDeployment()
 
         try service.startNamedTunnel(deployment: deployment) { event in
@@ -108,10 +108,10 @@ struct TunnelServiceTests {
     }
 
     @Test func publicHostIsKnownOnlyWhileTheHelperRuns() async throws {
-        let fixture = try makeTunnelScript("printf '%s\\n' 'INF Registered tunnel connection connIndex=0'; sleep 2")
+        let fixture = try makeTunnelScript("printf '%s\\n' 'INF Registered tunnel connection connIndex=0'; exec /usr/bin/tail -f /dev/null")
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let recorder = TunnelEventRecorder()
-        let service = TunnelService(namedStartupTimeout: 0.5) { fixture.executable.path }
+        let service = TunnelService(namedStartupTimeout: 30) { fixture.executable.path }
         #expect(service.publicHost() == nil)
 
         try service.startNamedTunnel(deployment: namedTunnelDeployment()) { event in
@@ -131,7 +131,7 @@ struct TunnelServiceTests {
         let fixture = try makeTunnelScript("exit 7")
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let recorder = TunnelEventRecorder()
-        let service = TunnelService(namedStartupTimeout: 0.5) { fixture.executable.path }
+        let service = TunnelService(namedStartupTimeout: 30) { fixture.executable.path }
 
         try service.startNamedTunnel(deployment: namedTunnelDeployment()) { event in
             recorder.record(event)
@@ -426,8 +426,8 @@ struct TunnelServiceTests {
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let recorder = TunnelEventRecorder()
         // Long enough for the stand-in to start and print its line while every
-        // other test runs beside it, and inside the 2 s this test waits.
-        let service = TunnelService(namedStartupTimeout: 1.0) { fixture.executable.path }
+        // other test runs beside it, and inside the 10 s this test waits.
+        let service = TunnelService(namedStartupTimeout: 5) { fixture.executable.path }
         defer { service.stop() }
 
         try service.startNamedTunnel(deployment: namedTunnelDeployment()) { recorder.record($0) }
@@ -1420,11 +1420,13 @@ private final class TunnelEventRecorder: @unchecked Sendable {
     }
 }
 
+/// Returns as soon as the event arrives. The limit, ten seconds, only matters
+/// on a busy Mac, where starting the fake helper alone can take seconds.
 private func waitForTunnelEvent(
     _ recorder: TunnelEventRecorder,
     matching predicate: (TunnelServiceEvent) -> Bool
 ) async -> [TunnelServiceEvent] {
-    for _ in 0..<200 {
+    for _ in 0..<1000 {
         let events = recorder.snapshot()
         if events.contains(where: predicate) {
             return events

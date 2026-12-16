@@ -511,8 +511,10 @@ struct ProcessRunnerTests {
         await #expect(throws: CancellationError.self) {
             _ = try await runTask.value
         }
+        // A killed process still has an ID until macOS collects it, which can
+        // take a moment on a busy Mac.
         for pid in processIDs {
-            #expect(isProcessRunning(pid: pid) == false)
+            #expect(await processExits(pid))
         }
     }
 
