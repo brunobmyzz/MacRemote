@@ -14,8 +14,10 @@ enum ConnectionHeroState: Equatable {
     /// `onTailnet` is true while Tailscale Serve shares the server (D93),
     /// so the status no longer says "Local only".
     case local(localURL: String, canGoPublic: Bool, onTailnet: Bool = false)
-    /// Tunnel starting — "Waiting for Cloudflare…".
-    case publicPending
+    /// Tunnel starting — "Waiting for Cloudflare…". `awaitingAddress` is true
+    /// once only the new Instant Link address is missing (D101): that wait can
+    /// last minutes, so the hero explains it and offers Stop Sharing.
+    case publicPending(awaitingAddress: Bool = false)
     /// Public link live. `captions` = one address-kind line (Instant Link or Your Domain).
     case publicRunning(url: String, captions: [String])
     /// Server running · link stopped. `message` is the raw tunnel failure.
@@ -204,9 +206,13 @@ struct ConnectionHero: View {
                     .buttonStyle(.glassProminent)
                     .disabled(!canGoPublic)
                     .help(canGoPublic ? "Create a public link to your shared tools" : "Cloudflare's helper isn't installed — see the Address card.")
-            case .publicPending:
+            case .publicPending(let awaitingAddress):
                 Button("Stop Server", action: actions.stopServer)
                     .buttonStyle(.glass)
+                if awaitingAddress {
+                    Button("Stop Sharing", action: actions.stopSharing)
+                        .buttonStyle(.glass)
+                }
             case .publicRunning:
                 Button("Stop Server", action: actions.stopServer)
                     .buttonStyle(.glass)
@@ -284,6 +290,10 @@ struct ConnectionHero: View {
     private var captions: [String] {
         switch state {
         case .local(_, _, let onTailnet): [onTailnet ? "Also shared on your tailnet" : "Only on this Mac"]
+        case .publicPending(awaitingAddress: true): [
+            "Cloudflare is setting up your new Instant Link. This can take several minutes.",
+            "Leave it running. Starting over gets a new address and a new wait."
+        ]
         case .publicRunning(_, let captions): captions
         default: []
         }
@@ -307,7 +317,8 @@ struct ConnectionHero: View {
         case .zeroTools: parts.append("Open Tools available.")
         case .starting: break
         case .local: parts.append("Go Public and Stop Server available.")
-        case .publicPending: parts.append("Stop Server available.")
+        case .publicPending(awaitingAddress: false): parts.append("Stop Server available.")
+        case .publicPending(awaitingAddress: true): parts.append("Stop Sharing and Stop Server available.")
         case .publicRunning: parts.append("Stop Sharing, Stop Server, Copy available.")
         case .partialFailure: parts.append("Retry and Stop Server available.")
         case .failed: parts.append("Retry available.")

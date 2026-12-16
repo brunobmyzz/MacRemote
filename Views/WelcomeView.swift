@@ -766,7 +766,9 @@ struct WelcomeView: View {
                     captions: welcomePublicCaptions(url)
                 )
             case .starting, .reconnecting:
-                return .publicPending
+                return .publicPending()
+            case .waitingForAddress:
+                return .publicPending(awaitingAddress: true)
             case .failed(let message):
                 return .partialFailure(message: message)
             case .stopped, .ready, .unavailable:
@@ -820,6 +822,7 @@ struct WelcomeView: View {
         WelcomeToolChoices.canStartConnection(sharedToolCount: appModel.toolExposureSummary.total)
             && appModel.tunnelStatus != .unavailable
             && !appModel.tunnelStatus.isRunning
+            && !appModel.tunnelStatus.isRecovering
             && appModel.serverStatus != .starting
     }
 
@@ -838,6 +841,8 @@ struct WelcomeView: View {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if let url = appModel.currentPublicMCPURL {
                         urlCapsule(url)
+                    } else if appModel.tunnelStatus.isRecovering {
+                        linkOnItsWayRow
                     } else {
                         notPublicYetRow
                     }
@@ -884,6 +889,19 @@ struct WelcomeView: View {
         .padding(.vertical, Space.s3)
         .background(.quaternary.opacity(0.4), in: Capsule())
         .frame(maxWidth: .infinity)
+    }
+
+    /// The owner already went public; the link isn't up yet (D101).
+    private var linkOnItsWayRow: some View {
+        HStack(spacing: Space.s2) {
+            StateChip("Waiting for Cloudflare", systemImage: "circle.dotted", role: .working)
+            Text(appModel.tunnelStatus == .waitingForAddress
+                 ? "Your public link shows up here. This can take several minutes."
+                 : "Your public link shows up here.")
+                .font(TypeRamp.rowDetail)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var notPublicYetRow: some View {

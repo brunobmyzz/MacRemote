@@ -23,6 +23,9 @@ enum ServerStatus: Equatable, Sendable {
 enum TunnelStatus: Equatable, Sendable {
     case stopped
     case starting
+    /// Connected to Cloudflare, but the Instant Link's new address doesn't
+    /// exist yet (SPEC D101). It can last several minutes.
+    case waitingForAddress
     case reconnecting(attempt: Int)
     case unavailable
     case ready
@@ -32,7 +35,7 @@ enum TunnelStatus: Equatable, Sendable {
     var title: String {
         switch self {
         case .stopped: "Stopped"
-        case .starting: "Starting"
+        case .starting, .waitingForAddress: "Starting"
         case .reconnecting: "Reconnecting"
         case .unavailable: "Unavailable"
         case .ready: "Ready"
@@ -45,9 +48,10 @@ enum TunnelStatus: Equatable, Sendable {
         if case .running = self { true } else { false }
     }
 
+    /// On the way up: not public yet, and starting again would be wrong.
     var isRecovering: Bool {
         switch self {
-        case .starting, .reconnecting: true
+        case .starting, .waitingForAddress, .reconnecting: true
         default: false
         }
     }

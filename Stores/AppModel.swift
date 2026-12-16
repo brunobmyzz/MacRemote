@@ -4542,7 +4542,7 @@ final class AppModel {
         if tunnelStatus == .unavailable {
             return CloudflareServiceError.cloudflaredUnavailable.localizedDescription
         }
-        if tunnelStatus.isRunning {
+        if tunnelStatus.isRunning || tunnelStatus == .waitingForAddress {
             return "Stop the current tunnel before deploying a custom domain tunnel."
         }
         if case .starting = tunnelStatus {
@@ -5081,7 +5081,7 @@ final class AppModel {
         appendLog(level: .info, "Go Public at Launch is on, so MacRemote is bringing \(hostname) back.")
         startTunnelForOwnerOrLaunch()
         switch tunnelStatus {
-        case .starting, .running, .reconnecting:
+        case .starting, .waitingForAddress, .running, .reconnecting:
             // The `started` event or a terminal failure reports the rest.
             break
         case .failed(let message):
@@ -6126,6 +6126,13 @@ final class AppModel {
                 status: .checking,
                 detail: "Waiting for Cloudflare Tunnel."
             )
+        case .waitingForAddress:
+            return ReadinessCheck(
+                id: "public-tunnel",
+                title: "Public MCP URL",
+                status: .checking,
+                detail: "Cloudflare is setting up your new Instant Link. This can take several minutes."
+            )
         case .reconnecting(let attempt):
             return ReadinessCheck(
                 id: "public-tunnel",
@@ -6348,6 +6355,14 @@ final class AppModel {
             guard tunnelStatus.isRunning else { return }
             tunnelStatus = .reconnecting(attempt: 1)
             appendLog(level: .warning, "Your public link lost its connection to Cloudflare. It reconnects by itself when the connection returns.")
+        case .waitingForAddress:
+            // Only for a link that is still on its way up: an owner who
+            // stopped sharing a moment ago must not see it come back.
+            guard tunnelStatus.isRecovering else { return }
+            tunnelStatus = .waitingForAddress
+            // The helper is up and connected, so this is not a failed try.
+            tunnelWatchdog.notifyTunnelStarted()
+            appendLog(level: .info, "Cloudflare is still setting up your new Instant Link. This can take several minutes. Leave it running: starting over gets a new address and a new wait.")
         case .started(let publicURL):
             tunnelStatus = .running(publicURL)
             recordTunnelSupervision(publicURL: publicURL)

@@ -180,6 +180,90 @@ struct TunnelServiceTests {
             .running(URL(string: "https://quiet-river-123.trycloudflare.com")!))
     }
 
+    /// Cloudflare can take minutes to publish a new Instant Link address.
+    /// Until it does, the link reaches nothing and must not look public.
+    @Test func instantLinkIsNotUpUntilItsNewAddressExists() async throws {
+        let link = try InstantLinkFixture(answer: false)
+        defer { link.tearDown() }
+
+        _ = await waitForTunnelEvent(link.recorder, matching: \.isWaitingForAddress)
+        #expect(link.status == .waitingForAddress)
+        // No answer says nothing new about an address that didn't exist.
+        link.lookup.answer = nil
+        await link.lookup.waitForAnotherQuestion()
+        #expect(link.status == .waitingForAddress)
+        #expect(!link.recorder.snapshot().contains { $0.isStarted })
+
+        link.lookup.answer = true
+        _ = await waitForTunnelEvent(link.recorder, matching: \.isStarted)
+        #expect(link.status == .running(InstantLinkFixture.publicURL))
+        #expect(link.recorder.snapshot().count { $0.isWaitingForAddress } == 1)
+        #expect(link.lookup.askedHosts.allSatisfy { $0 == "quiet-river-123.trycloudflare.com" })
+
+        // An address that was published stays published: a dropped connection
+        // that comes back does not ask again, and is not a wait for the address.
+        let asked = link.lookup.askedHosts.count
+        link.probe.answer = 0
+        await link.service.refreshEdgeConnection()
+        #expect(link.status == .starting)
+        link.probe.answer = 1
+        await link.service.refreshEdgeConnection()
+        #expect(link.recorder.snapshot().count { $0.isStarted } == 2)
+        #expect(link.lookup.askedHosts.count == asked)
+    }
+
+    /// A network that blocks the lookup must not keep a working link down.
+    @Test func anUnansweredAddressCheckPutsTheLinkUp() async throws {
+        let link = try InstantLinkFixture(answer: nil)
+        defer { link.tearDown() }
+
+        _ = await waitForTunnelEvent(link.recorder, matching: \.isStarted)
+        #expect(link.status == .running(InstantLinkFixture.publicURL))
+        #expect(!link.recorder.snapshot().contains { $0.isWaitingForAddress })
+    }
+
+    @Test func stoppingEndsTheAddressCheck() async throws {
+        let link = try InstantLinkFixture(answer: false)
+        defer { link.tearDown() }
+        _ = await waitForTunnelEvent(link.recorder, matching: \.isWaitingForAddress)
+
+        link.service.stop()
+        link.lookup.answer = true
+        try await Task.sleep(for: .milliseconds(100))
+        let asked = link.lookup.askedHosts.count
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(link.lookup.askedHosts.count == asked)
+        #expect(!link.recorder.snapshot().contains { $0.isStarted })
+    }
+
+    /// Your Domain's address exists from its deploy, so it is never checked.
+    @Test func yourDomainIsNotHeldBackByAnAddressCheck() async throws {
+        let fixture = try makeTunnelScript("""
+        printf '%s\\n' 'INF Registered tunnel connection connIndex=0'
+        exec /usr/bin/tail -f /dev/null
+        """)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let recorder = TunnelEventRecorder()
+        let lookup = AddressAnswer(false)
+        let service = TunnelService(addressLookup: { lookup.ask($0) }) { fixture.executable.path }
+        defer { service.stop() }
+
+        try service.startNamedTunnel(deployment: namedTunnelDeployment()) { recorder.record($0) }
+        let events = await waitForTunnelEvent(recorder, matching: \.isStarted)
+
+        #expect(events.contains { $0.isStarted })
+        #expect(lookup.askedHosts.isEmpty)
+    }
+
+    @Test func readsWhetherAnAddressExistsFromTheDNSAnswer() {
+        let exists = Data(#"{"Status":0,"Answer":[{"name":"a.trycloudflare.com","type":1,"data":"192.0.2.1"}]}"#.utf8)
+        #expect(TunnelService.addressExists(from: exists) == true)
+        #expect(TunnelService.addressExists(from: Data(#"{"Status":3}"#.utf8)) == false)
+        #expect(TunnelService.addressExists(from: Data(#"{"Status":2}"#.utf8)) == nil)
+        #expect(TunnelService.addressExists(from: Data("<html>Blocked</html>".utf8)) == nil)
+    }
+
     @Test func linkGoesDownWhenTheHelperHasNoConnectionsAndComesBack() async throws {
         let connected = try await ConnectedTunnelFixture()
         defer { connected.tearDown() }
@@ -281,6 +365,26 @@ struct TunnelServiceTests {
 
         model.handleTunnelEvent(.started(publicURL))
         #expect(model.tunnelStatus == .running(publicURL))
+    }
+
+    @MainActor
+    @Test func appModelWaitsForTheNewAddressWithoutCallingItPublic() throws {
+        let defaults = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
+        let model = try makeIsolatedAppModel(userDefaults: defaults)
+
+        model.tunnelStatus = .starting
+        model.handleTunnelEvent(.waitingForAddress)
+        #expect(model.tunnelStatus == .waitingForAddress)
+        #expect(model.currentPublicMCPURL == nil)
+        // Still on its way, so Go Public stays off and Stop Sharing stays on.
+        #expect(model.tunnelStatus.isRecovering)
+        #expect(model.connectionReadiness.first { $0.id == "public-tunnel" }?.status == .checking)
+
+        // A late event must not bring back a link the owner just stopped.
+        model.tunnelStatus = .ready
+        model.handleTunnelEvent(.waitingForAddress)
+        #expect(model.tunnelStatus == .ready)
     }
 
     @MainActor
@@ -1117,6 +1221,11 @@ private extension TunnelServiceEvent {
         return false
     }
 
+    var isWaitingForAddress: Bool {
+        if case .waitingForAddress = self { return true }
+        return false
+    }
+
     var isConnectionLost: Bool {
         if case .connectionLost = self { return true }
         return false
@@ -1177,6 +1286,80 @@ private struct ConnectedTunnelFixture {
         publicURL = deployment.publicURL
         try service.startNamedTunnel(deployment: deployment) { [recorder] in recorder.record($0) }
         _ = await waitForTunnelEvent(recorder, matching: \.isStarted)
+    }
+
+    var status: TunnelStatus {
+        service.status(localServerURL: URL(string: "http://127.0.0.1:8765")!)
+    }
+
+    func tearDown() {
+        service.stop()
+        try? FileManager.default.removeItem(at: script.directory)
+    }
+}
+
+/// What public DNS says about a new address, set by the test.
+private final class AddressAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedAnswer: Bool?
+    private var storedHosts: [String] = []
+
+    init(_ answer: Bool?) { storedAnswer = answer }
+
+    var answer: Bool? {
+        get { lock.withLock { storedAnswer } }
+        set { lock.withLock { storedAnswer = newValue } }
+    }
+
+    var askedHosts: [String] {
+        lock.withLock { storedHosts }
+    }
+
+    func ask(_ host: String) -> Bool? {
+        lock.withLock {
+            storedHosts.append(host)
+            return storedAnswer
+        }
+    }
+
+    /// Returns once a question asked after this call was answered, and the
+    /// one after it was asked.
+    func waitForAnotherQuestion() async {
+        let target = askedHosts.count + 2
+        for _ in 0..<200 where askedHosts.count < target {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+}
+
+/// A connected Instant Link whose DNS answers the test controls.
+private struct InstantLinkFixture {
+    static let publicURL = URL(string: "https://quiet-river-123.trycloudflare.com")!
+
+    let script: TunnelScriptFixture
+    let service: TunnelService
+    let recorder = TunnelEventRecorder()
+    let probe = ReadyConnectionsAnswer()
+    let lookup: AddressAnswer
+
+    init(answer: Bool?) throws {
+        script = try makeTunnelScript("""
+        printf '%s\\n' 'INF |  https://quiet-river-123.trycloudflare.com  |'
+        printf '%s\\n' 'INF Starting metrics server on 127.0.0.1:20241/metrics'
+        printf '%s\\n' 'INF Registered tunnel connection connIndex=0'
+        exec /usr/bin/tail -f /dev/null
+        """)
+        let path = script.executable.path
+        let lookup = AddressAnswer(answer)
+        self.lookup = lookup
+        service = TunnelService(
+            readyConnections: { [probe] url in probe.ask(url) },
+            addressLookup: { lookup.ask($0) },
+            addressCheckInterval: 0.02
+        ) { path }
+        try service.startQuickTunnel(localServerURL: URL(string: "http://127.0.0.1:8765")!) { [recorder] in
+            recorder.record($0)
+        }
     }
 
     var status: TunnelStatus {

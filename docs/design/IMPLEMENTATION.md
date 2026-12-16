@@ -760,6 +760,17 @@ separate sanitized technical detail. The named tunnel remains at start until
 alone is not readiness, and the bounded startup timeout enters the existing
 watchdog retry path.
 
+A connected Instant Link has one more step (D101). `TunnelService` asks
+`lookUpAddress` (Cloudflare's DNS over HTTPS) whether the new address exists.
+While it doesn't, the service sends `waitingForAddress` once, `status` returns
+`TunnelStatus.waitingForAddress`, and the question repeats every
+`addressCheckInterval` (5 seconds). `started` follows when the address exists,
+or at once when the first question gets no usable answer. The address is not
+checked again after that, and `stop()` or a replaced helper ends the check.
+`AppModel` tells the watchdog the tunnel started, so the wait never counts as a
+failed restart. The hero draws it as `.publicPending(awaitingAddress: true)`.
+Tests pass their own `addressLookup`; the test initializer asks nothing.
+
 `TunnelService` records the helper it starts (process ID, start time,
 executable path) in `tunnel-helper.json` through `HelperChildRecord`
 (`Services/HelperChildRecord.swift`). `stopHelperLeftByPreviousLaunch()`

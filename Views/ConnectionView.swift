@@ -165,7 +165,9 @@ struct ConnectionView: View {
         case .running:
             switch appModel.tunnelStatus {
             case .starting, .reconnecting:
-                return .publicPending
+                return .publicPending()
+            case .waitingForAddress:
+                return .publicPending(awaitingAddress: true)
             case .running(let baseURL):
                 return .publicRunning(
                     url: appModel.publicMCPURL(for: baseURL).absoluteString,
@@ -474,6 +476,7 @@ private struct SetupChecklistSection: View {
         let exposure = appModel.toolExposureSummary
         let serverRunning = appModel.serverStatus.isRunning
         let isPublic = appModel.tunnelStatus.isRunning
+        let isOnItsWay = appModel.tunnelStatus.isRecovering
         let hasApps = !appModel.connectedClients.isEmpty
 
         return [
@@ -495,9 +498,10 @@ private struct SetupChecklistSection: View {
             SetupStep(
                 id: "public",
                 title: "Go public",
+                detail: isOnItsWay ? "Waiting for Cloudflare" : nil,
                 isDone: isPublic,
-                jumpTitle: isPublic || !serverRunning ? nil : "Go Public…",
-                jump: isPublic || !serverRunning ? nil : { appModel.requestGoPublic() }
+                jumpTitle: isPublic || isOnItsWay || !serverRunning ? nil : "Go Public…",
+                jump: isPublic || isOnItsWay || !serverRunning ? nil : { appModel.requestGoPublic() }
             ),
             SetupStep(
                 id: "app",

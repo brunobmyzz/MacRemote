@@ -275,7 +275,11 @@ starts an Instant Link. A domain that is already deployed goes public again
 from its saved run token; any other opens the Address card to deploy. An
 Instant Link's address is read from the helper's output; only a
 `trycloudflare.com` host other than Cloudflare's own API host is accepted
-(`TunnelService.firstPublicURL`).
+(`TunnelService.firstPublicURL`). Before calling that address public, the app
+asks Cloudflare's public DNS over HTTPS whether it exists
+(`TunnelService.lookUpAddress`). The request carries only the host name
+Cloudflare itself just created. Its answer decides what the app shows and
+nothing else: no access, sign-in, or Host header check depends on it.
 
 The Cloudflare API token is never saved. A deploy saves one secret, the
 tunnel's run token, in the Keychain (`CloudflareRunTokenStore`). That token

@@ -58,6 +58,9 @@ private func addressSummaryLine(appModel: AppModel, mode: AddressMode) -> String
         }
         return "Instant Link · \(base.host() ?? base.absoluteString)"
     }
+    if appModel.tunnelStatus == .waitingForAddress {
+        return "Instant Link · waiting for Cloudflare"
+    }
     switch appModel.cloudflareCustomDomainState {
     case .deployed(let hostname):
         return "Your Domain · \(hostname) · deployed, link off"

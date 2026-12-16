@@ -5,6 +5,10 @@ enum TunnelServiceEvent: Sendable {
     /// The link is up: the helper has a connection to Cloudflare. Sent at
     /// start, and again each time a lost connection comes back.
     case started(URL)
+    /// The helper is connected, but Cloudflare hasn't published the Instant
+    /// Link's new address yet, so it reaches nothing. Sent once per helper;
+    /// `started` follows when the address exists.
+    case waitingForAddress
     /// The helper is still running but has no connection to Cloudflare, so
     /// the public address reaches nothing until `started` is sent again.
     case connectionLost
@@ -66,11 +70,21 @@ final class TunnelService: @unchecked Sendable {
     /// it has. `nil` means no answer, which changes nothing.
     typealias ReadyConnectionsProbe = @Sendable (URL) async -> Int?
 
+    /// Asks public DNS whether a host name exists yet. `nil` means no usable
+    /// answer.
+    typealias AddressLookup = @Sendable (String) async -> Bool?
+
+    /// How long to wait before asking again about an address that doesn't
+    /// exist yet.
+    static let addressCheckInterval: TimeInterval = 5
+
     private let lock = NSLock()
     private let outputQueue = DispatchQueue(label: "com.macremote.tunnel-output")
     private let resolver: CloudflaredResolver
     private let namedStartupTimeout: TimeInterval
     private let readyConnections: ReadyConnectionsProbe
+    private let addressLookup: AddressLookup
+    private let addressCheckInterval: TimeInterval
     private var process: Process?
     private var outputSource: DispatchSourceRead?
     private var outputPipe: Pipe?
@@ -80,9 +94,17 @@ final class TunnelService: @unchecked Sendable {
     /// start for Your Domain, read from the helper's output for Instant Link.
     private var announcedURL: URL?
     /// The address while the link is up, and nil whenever the helper has no
-    /// connection to Cloudflare. `status` reports "running" only from this.
+    /// connection to Cloudflare or its address doesn't exist yet. `status`
+    /// reports "running" only from this.
     private var publicURL: URL?
     private var isEdgeConnected = false
+    /// False only for an Instant Link whose new address hasn't been found in
+    /// public DNS. Once true it stays true for that helper.
+    private var isAddressPublished = false
+    /// Public DNS said the new address doesn't exist yet.
+    private var isWaitingForAddress = false
+    /// The running check for the new address.
+    private var addressCheck: Task<Void, Never>?
     /// Goes up each time the helper's output shows a new connection, so an
     /// older "no connections" answer cannot take the link down again.
     private var edgeEvidenceCount = 0
@@ -111,15 +133,20 @@ final class TunnelService: @unchecked Sendable {
     /// The tether watching the helper running right now.
     private var tether: Process?
 
+    /// For tests: a plain path, and no DNS lookup unless the test gives one.
     convenience init(
         namedStartupTimeout: TimeInterval = TunnelService.namedTunnelStartupTimeout,
         readyConnections: @escaping ReadyConnectionsProbe = TunnelService.fetchReadyConnections,
+        addressLookup: @escaping AddressLookup = { _ in nil },
+        addressCheckInterval: TimeInterval = TunnelService.addressCheckInterval,
         resolveCloudflared: @escaping @Sendable () -> String?
     ) {
         self.init(
             resolver: .pathOnly(resolveCloudflared),
             namedStartupTimeout: namedStartupTimeout,
-            readyConnections: readyConnections
+            readyConnections: readyConnections,
+            addressLookup: addressLookup,
+            addressCheckInterval: addressCheckInterval
         )
     }
 
@@ -128,13 +155,17 @@ final class TunnelService: @unchecked Sendable {
         namedStartupTimeout: TimeInterval = TunnelService.namedTunnelStartupTimeout,
         childRecordURL: URL? = nil,
         tetherExecutableURL: URL? = nil,
-        readyConnections: @escaping ReadyConnectionsProbe = TunnelService.fetchReadyConnections
+        readyConnections: @escaping ReadyConnectionsProbe = TunnelService.fetchReadyConnections,
+        addressLookup: @escaping AddressLookup = TunnelService.lookUpAddress,
+        addressCheckInterval: TimeInterval = TunnelService.addressCheckInterval
     ) {
         self.resolver = resolver
         self.namedStartupTimeout = namedStartupTimeout
         self.childRecord = childRecordURL.map(HelperChildRecord.init(url:))
         self.tetherExecutableURL = tetherExecutableURL
         self.readyConnections = readyConnections
+        self.addressLookup = addressLookup
+        self.addressCheckInterval = addressCheckInterval
     }
 
     // MARK: - Helper left running by a previous launch
@@ -231,9 +262,9 @@ final class TunnelService: @unchecked Sendable {
         lock.withLock { process?.isRunning == true ? announcedURL?.host() : nil }
     }
 
-    /// What the app shows. "Running" needs a connection to Cloudflare: a
-    /// helper that is running without one, at start or after the network
-    /// dropped, is still "starting".
+    /// What the app shows. "Running" needs a connection to Cloudflare and an
+    /// address that exists: a helper that is running without a connection, at
+    /// start or after the network dropped, is still "starting".
     func status(localServerURL: URL?) -> TunnelStatus {
         guard cloudflaredPath() != nil else {
             return .unavailable
@@ -244,7 +275,7 @@ final class TunnelService: @unchecked Sendable {
                 if let publicURL {
                     return .running(publicURL)
                 }
-                return .starting
+                return isWaitingForAddress ? .waitingForAddress : .starting
             }
             return localServerURL == nil ? .stopped : .ready
         }
@@ -469,6 +500,33 @@ final class TunnelService: @unchecked Sendable {
         return readyConnectionCount(from: data)
     }
 
+    /// The default lookup: one short question to Cloudflare's public DNS, the
+    /// same company that hands out the address. This Mac's own DNS is not
+    /// asked, because ad-blocking DNS often hides every trycloudflare.com
+    /// address even though the link works for everyone else.
+    static let lookUpAddress: AddressLookup = { host in
+        var components = URLComponents(string: "https://cloudflare-dns.com/dns-query")
+        components?.queryItems = [URLQueryItem(name: "name", value: host), URLQueryItem(name: "type", value: "A")]
+        guard let url = components?.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/dns-json", forHTTPHeaderField: "Accept")
+        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        return addressExists(from: data)
+    }
+
+    /// Reads a DNS answer like `{"Status":0,"Answer":[…]}`. Status 0 means the
+    /// name exists and 3 means it doesn't; anything else says nothing.
+    static func addressExists(from data: Data) -> Bool? {
+        struct Answer: Decodable { let Status: Int }
+        switch (try? JSONDecoder().decode(Answer.self, from: data))?.Status {
+        case 0: return true
+        case 3: return false
+        default: return nil
+        }
+    }
+
     /// Asks the running helper how many connections to Cloudflare it has, and
     /// takes the link down or brings it back to match. The helper keeps
     /// running and reconnects by itself when the network drops or the Mac
@@ -521,13 +579,17 @@ final class TunnelService: @unchecked Sendable {
 
     /// The one place the link goes up or down. `change` runs under the lock
     /// for the helper it was meant for; afterwards the link is up exactly when
-    /// that helper is connected and its address is known. A helper that is
-    /// being stopped no longer changes anything.
+    /// that helper is connected and its address is known and exists. A helper
+    /// that is being stopped no longer changes anything.
     private func updateLink(for expectedProcess: Process, _ change: () -> Void) {
         let result: (event: TunnelServiceEvent, handler: EventHandler, timer: DispatchSourceTimer?)? = lock.withLock {
             guard process === expectedProcess, !stopping, let eventHandler else { return nil }
             change()
             if isEdgeConnected, publicURL == nil, let announcedURL {
+                guard isAddressPublished else {
+                    startAddressCheckLocked(for: expectedProcess, address: announcedURL)
+                    return nil
+                }
                 publicURL = announcedURL
                 let timer = startupTimer
                 startupTimer = nil
@@ -543,6 +605,43 @@ final class TunnelService: @unchecked Sendable {
         if let result {
             result.handler(result.event)
         }
+    }
+
+    /// Holds a connected Instant Link back until its new address exists.
+    /// Cloudflare can take more than ten minutes to publish one, and until
+    /// then every app gets "address not found". No answer to the first
+    /// question puts the link up unchecked, so a network that blocks the
+    /// lookup never keeps a working link down. After an answer of "doesn't
+    /// exist", only "exists" does. The caller holds the lock.
+    private func startAddressCheckLocked(for process: Process, address: URL) {
+        guard addressCheck == nil, let host = address.host() else { return }
+        addressCheck = Task { [weak self, addressLookup, addressCheckInterval] in
+            var isMissing = false
+            while !Task.isCancelled {
+                let exists = await addressLookup(host)
+                if exists == true || (exists == nil && !isMissing) {
+                    self?.updateLink(for: process) {
+                        self?.isAddressPublished = true
+                        self?.isWaitingForAddress = false
+                    }
+                    return
+                }
+                if !isMissing {
+                    isMissing = true
+                    self?.noteAddressMissing(for: process)
+                }
+                try? await Task.sleep(for: .seconds(addressCheckInterval))
+            }
+        }
+    }
+
+    private func noteAddressMissing(for expectedProcess: Process) {
+        let handler: EventHandler? = lock.withLock {
+            guard process === expectedProcess, !stopping else { return nil }
+            isWaitingForAddress = true
+            return eventHandler
+        }
+        handler?(.waitingForAddress)
     }
 
     /// The helper prints a line whenever a connection comes or goes, so its
@@ -569,6 +668,11 @@ final class TunnelService: @unchecked Sendable {
         self.announcedURL = announcedURL
         publicURL = nil
         isEdgeConnected = false
+        // Your Domain's address exists from its deploy.
+        isAddressPublished = announcedURL != nil
+        isWaitingForAddress = false
+        addressCheck?.cancel()
+        addressCheck = nil
         readinessURL = nil
         sawRunTokenRefusal = false
     }
