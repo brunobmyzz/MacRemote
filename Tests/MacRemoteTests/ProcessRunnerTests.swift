@@ -424,7 +424,7 @@ struct ProcessRunnerTests {
         let result = try await runner.run(
             executablePath: "/usr/bin/perl",
             arguments: ["-e", "print $$; exec('/bin/sleep', '30')"],
-            timeoutSeconds: 1,
+            timeoutSeconds: printAllowance,
             outputByteLimit: 64
         )
 
@@ -443,7 +443,7 @@ struct ProcessRunnerTests {
                     let result = try await runner.run(
                         executablePath: "/usr/bin/perl",
                         arguments: ["-e", "print $$; exec('/bin/sleep', '\(duration)')"],
-                        timeoutSeconds: 1,
+                        timeoutSeconds: printAllowance,
                         outputByteLimit: 64
                     )
                     return (duration, result)
@@ -493,7 +493,7 @@ struct ProcessRunnerTests {
         }
 
         var processIDs: [pid_t] = []
-        for _ in 0..<100_000 {
+        for _ in 0..<1_000 {
             if let contents = try? String(contentsOf: markerURL, encoding: .utf8) {
                 processIDs = contents.split(separator: " ").compactMap {
                     guard let value = Int32($0) else { return nil }
@@ -503,7 +503,7 @@ struct ProcessRunnerTests {
                     break
                 }
             }
-            await Task.yield()
+            try await Task.sleep(for: .milliseconds(10))
         }
         #expect(processIDs.count == 2)
 
@@ -525,14 +525,14 @@ struct ProcessRunnerTests {
         let result = try await ProcessRunner().run(
             executablePath: "/bin/sh",
             arguments: ["-c", "(/bin/sleep 600 >/dev/null 2>&1 & echo $!); exec /bin/sleep 600"],
-            timeoutSeconds: 1,
+            timeoutSeconds: printAllowance,
             outputByteLimit: 64
         )
 
         #expect(result.timedOut)
         let orphan = pid_t(Int32(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
+        try #require(orphan > 1)
         defer { _ = kill(orphan, SIGKILL) }
-        #expect(orphan > 1)
         #expect(await processExits(orphan))
     }
 
@@ -542,14 +542,14 @@ struct ProcessRunnerTests {
         let result = try await ProcessRunner().run(
             executablePath: "/bin/sh",
             arguments: ["-c", "(trap '' TERM; /bin/sleep 600 >/dev/null 2>&1 & echo $!); exec /bin/sleep 600"],
-            timeoutSeconds: 1,
+            timeoutSeconds: printAllowance,
             outputByteLimit: 64
         )
 
         #expect(result.timedOut)
         let orphan = pid_t(Int32(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
+        try #require(orphan > 1)
         defer { _ = kill(orphan, SIGKILL) }
-        #expect(orphan > 1)
         #expect(await processExits(orphan))
     }
 
@@ -573,8 +573,8 @@ struct ProcessRunnerTests {
             orphan = pid_t(Int32(contents.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
             try await Task.sleep(for: .milliseconds(10))
         }
+        try #require(orphan > 1)
         defer { _ = kill(orphan, SIGKILL) }
-        #expect(orphan > 1)
 
         runTask.cancel()
         await #expect(throws: CancellationError.self) {
@@ -650,6 +650,11 @@ struct ProcessRunnerTests {
         #expect(recorded == false)
     }
 }
+
+/// A time limit, in seconds, for a child that has to print its process ID
+/// before the limit ends it. Starting a child can take more than a second on a
+/// busy Mac.
+private let printAllowance: TimeInterval = 5
 
 private func isProcessRunning(pid: pid_t) -> Bool {
     guard pid > 1 else {
