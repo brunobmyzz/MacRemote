@@ -1956,7 +1956,7 @@ private struct ToolRowView: View {
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(TypeRamp.rowDetail)
-                    .foregroundStyle(.red)
+                    .rowTint(.red)
                     .textSelection(.enabled)
             }
         }

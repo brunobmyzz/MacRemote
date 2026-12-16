@@ -63,6 +63,8 @@ Status roles — always paired with a symbol or word, never color alone:
 
 Capability chips — **one scale on every surface** (Tools, Apps, Requests, Approval window; fixes the always-orange approvals chip): Read-only `.green` · Write `.orange` · Destructive `.red`.
 
+**Selected rows:** no tint is readable on a selected row's accent fill, so chips, warning and error lines, the sharing label, and app symbols take the row's text color there (`BackgroundProminence.style(for:)`, `.rowTint(_:)`). The symbol and the words carry the meaning.
+
 Brand azure (`#45A0FA…#89CAF9`, from the icon) appears **only** in onboarding artwork and the public web pages (`GET /`, `/authorize`) — never on in-app controls or surfaces. The Connection canvas wash uses semantic status colors at low opacity (SPEC D5), transitioning only on state change; it falls back to plain `windowBackgroundColor` under Reduce Transparency / Increase Contrast.
 
 The zero-hex rule above governs the native macOS UI. Catalog-authored MCP Apps

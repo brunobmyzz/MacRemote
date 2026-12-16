@@ -168,7 +168,7 @@ struct ToolsSourceColumn: View {
                 if let attention = row.attention, let glyph = attention.columnGlyph {
                     Image(systemName: glyph.systemImage)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(glyph.tint)
+                        .rowTint(glyph.tint)
                         .symbolRenderingMode(.hierarchical)
                         .help(glyph.help)
                         .accessibilityLabel(glyph.help)

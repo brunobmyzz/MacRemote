@@ -130,6 +130,32 @@ enum StatusRole {
     }
 }
 
+extension BackgroundProminence {
+    /// `tint` for content that can sit in a selectable list row. No tint is
+    /// readable on a selected row's accent fill, so there it becomes the row's
+    /// text color, and the symbol and words carry the meaning.
+    func style(for tint: Color) -> AnyShapeStyle {
+        self == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(tint)
+    }
+}
+
+extension View {
+    /// A semantic color that stays readable in a selected list row; see
+    /// `BackgroundProminence.style(for:)`.
+    func rowTint(_ tint: Color) -> some View {
+        modifier(RowTint(tint: tint))
+    }
+}
+
+private struct RowTint: ViewModifier {
+    @Environment(\.backgroundProminence) private var backgroundProminence
+    let tint: Color
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(backgroundProminence.style(for: tint))
+    }
+}
+
 /// One capability scale on every surface (Tools, Apps, Requests, Approval window).
 extension ToolCapability {
     var chipTint: Color {

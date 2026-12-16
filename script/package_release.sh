@@ -140,6 +140,13 @@ release_transaction_recover_if_needed \
   "$OUTPUT_DIR" "$ARTIFACT_BASENAME" "${publish_targets[@]}"
 
 if [[ $LOCAL_SIGNING -eq 0 ]]; then
+  # The download links people follow must name the release being published.
+  /usr/bin/grep -qF "Download MacRemote $VERSION<" README.md \
+    && /usr/bin/grep -qF "href=\"docs/releases/$VERSION.md\"" README.md \
+    || fail "README.md's download and release notes links don't name $VERSION"
+  /usr/bin/grep -qF "MacRemote-$VERSION-macos-universal2.zip" INSTALL.md \
+    || fail "INSTALL.md doesn't name $VERSION"
+  [[ -s "docs/releases/$VERSION.md" ]] || fail "docs/releases/$VERSION.md is missing"
   if [[ -z "$SIGNING_IDENTITY" ]]; then
     SIGNING_IDENTITY="$(
       /usr/bin/security find-identity -v -p codesigning 2>/dev/null \

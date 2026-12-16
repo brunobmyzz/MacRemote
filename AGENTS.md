@@ -666,8 +666,10 @@ README.md, docs/GUIDE.md, and INSTALL.md's "Install the app" part describe the
 latest release, the build people can download. A change that is
 not released yet goes only in `docs/releases/UNRELEASED.md`. When a release
 ships, fold those notes into the user docs, move them to
-`docs/releases/<version>.md`, and empty `UNRELEASED.md`. Design, security, and
-contributor docs describe the source on `main`.
+`docs/releases/<version>.md`, and empty `UNRELEASED.md`.
+`script/package_release.sh` stops if README.md or INSTALL.md doesn't name the
+version being packaged. Design, security, and contributor docs describe the
+source on `main`.
 
 `script/package_release.sh --local-signing --allow-dirty` exists only for local
 packaging validation. Artifacts whose names contain `local` or `local-dirty`

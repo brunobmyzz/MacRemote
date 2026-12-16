@@ -189,6 +189,8 @@ struct StatChip: View {
 // MARK: - StateChip (GUIDELINES §2 — replaces StatusBadge; one severity scale)
 
 struct StateChip: View {
+    @Environment(\.backgroundProminence) private var backgroundProminence
+
     private let text: String
     private let systemImage: String?
     private let tint: Color
@@ -241,12 +243,20 @@ struct StateChip: View {
         .lineLimit(1)
         .fixedSize()
         .help(showsText ? "" : text)
-        .foregroundStyle(tint)
+        .foregroundStyle(backgroundProminence.style(for: tint))
         .padding(.horizontal, Space.s2)
         .padding(.vertical, Space.s1)
-        .background(tint.opacity(0.13), in: Capsule())
+        .background(fill, in: Capsule())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(text)
+    }
+
+    /// Each color is faded before it is wrapped: a wrapped tint faded
+    /// afterward loses its color on the inspector's material.
+    private var fill: AnyShapeStyle {
+        backgroundProminence == .increased
+            ? AnyShapeStyle(.primary.opacity(0.13))
+            : AnyShapeStyle(tint.opacity(0.13))
     }
 }
 

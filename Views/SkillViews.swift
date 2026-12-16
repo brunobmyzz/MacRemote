@@ -77,14 +77,14 @@ struct SkillRowView: View {
             if let warning = state.warning {
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
                     .font(TypeRamp.rowDetail)
-                    .foregroundStyle(.orange)
+                    .rowTint(.orange)
                     .textSelection(.enabled)
             }
 
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(TypeRamp.rowDetail)
-                    .foregroundStyle(.red)
+                    .rowTint(.red)
                     .textSelection(.enabled)
             }
         }
