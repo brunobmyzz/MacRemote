@@ -38,7 +38,10 @@ in Welcome and in the main window, and [Connect your AI
 app](../INSTALL.md#5-connect-your-ai-app) covers the approval. Approve only
 when the code matches; see [Connected Apps](#connected-apps).
 
-The address changes each time you stop the link and go public again.
+The address changes each time you stop the link and go public again. Cloudflare
+can take from a minute to more than ten to set up a new address. Until it
+works, MacRemote shows **Waiting for Cloudflare…**. Leave it running, because
+starting over gets a new address and a new wait.
 
 ### Stable address: Your Domain
 
@@ -125,14 +128,18 @@ tailnet can reach it. Nothing is public.
 Apps still sign in with a six-digit code, and you approve each one on this
 Mac, just as with the public link.
 
-- MacRemote uses Tailscale Serve, never Funnel, on port 7443. Funnel can't
-  publish that port, so the address can't become public by accident.
+- MacRemote uses Tailscale Serve, never Funnel. It starts on port 7443. Funnel
+  can't publish that port, so the address can't become public by accident.
+- To use another port, type it in the card's **Port** field and choose **Change
+  Port**. It can be any port from 1024 to 65535 except 8443 and 10000, which
+  Funnel can make public. The port is part of the address, so apps connected at
+  the old address need the new one. MacRemote never changes the port by itself.
 - The address stops working when you turn the switch off, stop the server, or
   quit MacRemote. If MacRemote crashes, its address goes away too. The switch
   stays on, so sharing starts again with the server.
 - MacRemote never changes other Tailscale Serve or Funnel settings. If
-  something else already uses port 7443 on this Mac's tailnet address, the
-  card says so and MacRemote leaves it alone.
+  something else already uses the port on this Mac, the card says so, leaves it
+  alone, and offers the next free port, such as **Use Port 7444**.
 - When something is missing, the card says what and offers a fix, such as
   **Download Tailscale**, **Open Tailscale Admin**, or **Try Again**.
 

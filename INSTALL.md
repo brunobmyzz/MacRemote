@@ -28,7 +28,7 @@ the fastest setup.
 
 1. Open [MacRemote's releases on
    GitHub](https://github.com/viticci/MacRemote/releases) and download
-   `MacRemote-1.4.1-macos-universal2.zip` from the latest release.
+   `MacRemote-1.4.2-macos-universal2.zip` from the latest release.
 2. Double-click the ZIP. **MacRemote** appears next to it.
 3. Drag **MacRemote** into your Applications folder.
 4. Open Applications and double-click **MacRemote**.
@@ -134,7 +134,9 @@ In Welcome, on **Start the connection**:
 1. Choose **Instant Link**.
 2. Choose **Start Instant Link**. MacRemote starts its local server first when
    needed.
-3. Wait for the public link to appear.
+3. Wait for the public link to appear. Cloudflare can take from a minute to
+   more than ten to set it up. Leave it running: starting over gets a new
+   address and a new wait.
 4. Choose **Continue**. The **Connect your app** screen shows the address,
    which ends in `/mcp`, and **Copy Public URL** copies it.
 5. Continue to [Connect your AI app](#5-connect-your-ai-app).
@@ -144,8 +146,8 @@ If you closed Welcome or skipped it, use the main window instead:
 1. Open **Connection**, expand **Address**, and choose **Instant Link**.
 2. Choose **Start Server**, unless the server is already running.
 3. Choose **Go Public…**, then **Go Public** to confirm.
-4. Wait for the public link to appear, then choose **Copy URL** in the
-   toolbar.
+4. Wait for the public link to appear, which can take several minutes, then
+   choose **Copy URL** in the toolbar.
 5. Continue to [Connect your AI app](#5-connect-your-ai-app).
 
 To use MacRemote only from an app on this same Mac, skip the public link:
@@ -345,6 +347,14 @@ Confirm that at least one tool is shared. Then return to **Connection →
 Address**. If Cloudflare's helper is missing, choose **Install Helper** and wait
 for the ready message.
 
+#### The Instant Link stays on "Waiting for Cloudflare…"
+
+Cloudflare is still setting up the new address. MacRemote checks every few
+seconds and shows the link when it works. This can take more than ten minutes.
+Leave it running: starting over gets a new address and a new wait. If you don't
+want to wait, choose **Stop Sharing**, or use **Your Domain**, which keeps the
+same address.
+
 #### Cloudflare's helper does not become ready
 
 Choose **Try Again** after a failed install, or **Check Again** if you already
@@ -503,7 +513,7 @@ script/package_release.sh --local-signing --allow-dirty
 
 ## Publication status
 
-MacRemote 1.4.1 is a public release: a Developer ID signed and notarized app,
+MacRemote 1.4.2 is a public release: a Developer ID signed and notarized app,
 published on GitHub, under the [MIT License](LICENSE).
 
 It is not listed in the ChatGPT or Claude directories, and it has not been
