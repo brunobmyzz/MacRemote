@@ -98,7 +98,10 @@ helper it needs by itself.
 3. **Pick a tool.** For your first test, select **Current Date** in the
    Welcome window. It's read-only and built into macOS.
 4. **Go public.** Choose **Instant Link**, install the helper if asked, and
-   choose **Start Instant Link**. If you want to run it at your stable domain name, read [Your Domain](INSTALL.md#your-domain).
+   choose **Start Instant Link**. Cloudflare can take from a minute to more than
+   ten to set up the address; leave MacRemote running until it says **Public**,
+   because starting over starts a new wait. If you want to run it at your stable
+   domain name, read [Your Domain](INSTALL.md#your-domain).
 5. **Connect your app.** Paste the public URL, which ends in `/mcp`, into
    ChatGPT, Claude, or another MCP app. Your browser and MacRemote both show a
    six-digit code. Approve the request in MacRemote only when they match.
@@ -140,7 +143,6 @@ Stores/     App state and persistence
 Views/      SwiftUI views
 Support/    Formatting and small helpers
 Widget/     The page that shows formatted results in MCP apps
-Shaders/    Metal shader for the light behind the connection status
 Resources/  Icon, bundled assets, and third-party notices
 Tests/      Swift and Python tests
 Tools/      Icon and banner build scripts, stress and benchmark harnesses

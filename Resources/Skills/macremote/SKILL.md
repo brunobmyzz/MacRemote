@@ -6,8 +6,13 @@ description: How to use MacRemote, which runs tools on the owner's Mac. Use it b
 # Using MacRemote
 
 MacRemote runs tools on the owner's Mac. It offers only the tools the owner
-chose to share. Each tool's description and input schema are the contract:
-follow them exactly. Prefer a dedicated tool over a Flexible Command.
+chose to share with your app. Each tool's description and input schema are the
+contract: follow them exactly. Prefer a dedicated tool over a Flexible Command.
+
+The owner chooses which apps get each tool and skill, so another app may have
+ones yours doesn't. If the user names a tool or skill you can't find, list the
+tools or skills again. If it still isn't there, tell the user it isn't shared
+with your app; they can change that in MacRemote on the Mac.
 
 ## No shell
 
@@ -87,7 +92,8 @@ link soon after you get it.
 
 ## File Transfer tools
 
-Ten built-in tools move and edit files. Each is available only if the owner shared it.
+Ten built-in tools move and edit files. Each is available only if the owner
+shared it with your app.
 
 - `filesystem_stat`, `filesystem_list_tree`, and `filesystem_find` look at
   files and folders. `filesystem_find` with a folder searches that folder and
@@ -133,10 +139,11 @@ fails the call with `reason: "nonzero_exit"`, and `stdout` says why.
 
 ## Skills tools
 
-Five built-in tools work with skills, if the owner shared them.
+Five built-in tools work with skills, if the owner shared them with your app.
 
-- `skills_list` and `skills_get` list and read the skills the owner shares,
-  exactly as the MCP Skills extension serves them, for an app without it.
+- `skills_list` and `skills_get` list and read the skills the owner shares with
+  your app, exactly as the MCP Skills extension serves them, for an app
+  without it.
 - `skills_create`, `skills_edit`, and `skills_rename` change only the owner's
   My Skills folder, and ask on every call. A new skill starts Not Shared.
   `skills_edit` works like `filesystem_replace_in_file`: `find` must appear
@@ -146,9 +153,10 @@ Five built-in tools work with skills, if the owner shared them.
 
 ## Finding tools
 
-The resource `macremote://catalog/v1` lists every shared tool with its name,
-title, whether it reads or writes, where it comes from, and its schema
-revision. Read it when you need an overview, then call the tool by its `name`.
+The resource `macremote://catalog/v1` lists every tool shared with your app,
+with its name, title, whether it reads or writes, where it comes from, and its
+schema revision. Read it when you need an overview, then call the tool by its
+`name`.
 
 Tools from another MCP server on the Mac carry that server's name as a prefix,
 such as `remctl_lists`. A skill that comes from such a server says how its tool
