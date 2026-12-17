@@ -591,10 +591,17 @@ than its own request limit (100 MB on its free plan).
 The download tools return a short-lived link instead of file contents. The link
 needs no sign-in but cannot be guessed. It expires after 10 minutes, works for
 up to 3 downloads, is limited to 512 MiB, and stops working when the server
-stops. MacRemote uses the same kind of link for results too large to return
-inline: a command's complete output, or the full result of a tool from an
-imported MCP server. MacRemote makes every such link itself. It never turns a
-link that a command prints into a MacRemote download link.
+stops. MacRemote also makes these links for large results from commands and
+imported MCP servers. It never turns a link that a command prints into a
+MacRemote download link.
+
+If your app reads structured replies, check `structuredContent.truncatedStdout`
+before parsing `stdout`, even when the command succeeded. When it is true,
+use `structuredContent.stdoutArtifact.uri` if present to download the saved
+output in place of the shortened text. If `complete` is false, the size limit
+also cut the saved output. Check `reason` separately for a command that timed
+out or was stopped. If there is no link, check `reason` and `stderr` before
+deciding what to do. Repeating a command can repeat its changes.
 
 ### Local MCP Bridge
 
@@ -676,7 +683,8 @@ knows, in four groups:
 - **Built into MacRemote**: **macremote**, MacRemote's own skill. It explains
   how its tools work: there is no shell, some tools ask first on your Mac, what
   each result code means, and how File Transfer, download links, and the Skills
-  tools work. It is shared by default.
+  tools work. It also explains that you choose which tools and skills each
+  app gets. It is shared by default.
 - **From MCP Servers**: skills an MCP server you imported offers. MacRemote
   reads them when it imports or refreshes that server.
 - **Found on This Mac**: skills already on your Mac for the tools you use
