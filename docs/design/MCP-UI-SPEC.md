@@ -70,12 +70,13 @@ using complete write receipts without redundant reads.
 
 One widget covers every tool because process adapters, Fixed and Flexible
 Commands, both MCP bridge flavors, and native tools return the same outer
-eleven-field envelope through `LocalMCPServer.structuredContent(for:)`, including
-the machine-readable `reason`. Bridge `stdout` unwraps assistant-visible bare
-sole-text results and directly carries upstream `structuredContent` when
-present. User-only blocks retain their annotations but never enter unannotated
-stdout. A structurally
-equivalent JSON fallback is omitted; other distinct, annotated, or multimodal
+envelope with eleven required fields, including the machine-readable `reason`.
+The optional `stdoutArtifact` describes saved output for scripts. The widget
+continues to read the download link from `content`.
+Bridge `stdout` unwraps assistant-visible bare sole-text results and directly
+carries upstream `structuredContent` when present. User-only blocks retain their
+annotations but never enter unannotated stdout. A structurally equivalent
+JSON fallback is omitted. Other distinct, annotated, or multimodal
 blocks remain real outer MCP content. Upstream metadata is preserved under
 collision-safe result-meta namespaces. When that complete context would exceed
 the result cap, assistant-visible content, user-only content, and hidden

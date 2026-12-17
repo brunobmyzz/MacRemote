@@ -85,10 +85,16 @@ has a `reason` to read.
 
 ## Large results
 
-A result too large to return directly is saved on the Mac, and the result
-links to it. Download links need no sign-in, cannot be guessed, expire after 10
-minutes, allow 3 downloads, and stop working when the server stops. Fetch a
-link soon after you get it.
+Check `structuredContent.truncatedStdout` before parsing `stdout`, even when
+`reason` is `ok`. If true, fetch `structuredContent.stdoutArtifact.uri` when
+present. The download replaces the inline output. If `complete` is false, the
+tool reached its limit and the download itself is partial. If the link is
+missing, check `reason` and `stderr`. Never repeat a command just to recover
+output.
+
+Keep download links private. Anyone with the link can fetch the file without
+signing in. Links expire after 10 minutes or 3 downloads and stop working
+when the server stops.
 
 ## File Transfer tools
 
