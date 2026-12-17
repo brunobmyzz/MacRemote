@@ -4896,7 +4896,7 @@ struct MCPUISupportTests {
         #expect(structuredContent["timedOut"] as? Bool == true)
     }
 
-    @Test func outputSchemaIncludesReasonField() async throws {
+    @Test func outputSchemaRequiresReasonAndAllowsStdoutArtifact() async throws {
         let coordinator = OAuthCoordinator()
         let server = LocalMCPServer(
             instanceID: "test-instance",
@@ -4931,6 +4931,12 @@ struct MCPUISupportTests {
         #expect((reasonSchema["enum"] as? [String])?.contains("ok") == true)
         let required = try #require(outputSchema["required"] as? [String])
         #expect(required.contains("reason"))
+        #expect(required.contains("stdoutArtifact") == false)
+        let artifact = try #require(properties["stdoutArtifact"] as? [String: Any])
+        #expect(outputSchema["additionalProperties"] as? Bool == false)
+        #expect(artifact["additionalProperties"] == nil)
+        let fields = try #require(artifact["properties"] as? [String: Any])
+        #expect(Set(fields.keys) == ["uri", "sizeBytes", "expiresInSeconds", "downloadsAllowed", "sha256", "complete"])
     }
 
     @Test func notificationsCancelledReturnsAcceptedWithoutBody() async throws {
@@ -5155,6 +5161,9 @@ private struct MIMEFixtureToolExecutor: ToolExecuting {
         case "invalid-json-prefix":
             identity = (toolID, "Log Output")
             stdout = "[INFO] processing\n\(padding)"
+        case "escaped-inline":
+            identity = (toolID, "Escaped Inline Output")
+            stdout = String(repeating: "\"", count: 32_000)
         case "escaped-text":
             identity = (toolID, "Escaped Output")
             stdout = String(repeating: "\0\"", count: 55_000)
@@ -5179,6 +5188,62 @@ private struct MIMEFixtureToolExecutor: ToolExecuting {
 
 @Suite(.serialized)
 struct StdoutArtifactTests {
+    @Test(arguments: [44_000, 48_000, 52_000])
+    func structuredStdoutLinksOnlyIncompleteOutput(byteCount: Int) async throws {
+        let root = try Self.makeTemporaryDirectory(prefix: "macremote-inline-stdout")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ArtifactStore(rootDirectory: root, expiryInterval: 90, maxDownloads: 2)
+        // The last byte of a 48 KB head would split the four-byte character.
+        let cut = byteCount > 48_000
+        let prefix = String(repeating: "a", count: cut ? 47_999 : byteCount)
+        let output = cut ? prefix + "🌍" + String(repeating: "b", count: byteCount - 48_003) : prefix
+        let expression = cut ? "'a' * 47999 + '🌍' + 'b' * \(byteCount - 48_003)" : "'a' * \(byteCount)"
+        let tool = Self.makeOutputTool(
+            id: "test_inline_stdout", name: "Output",
+            script: "import sys; sys.stdout.buffer.write((\(expression)).encode())",
+            outputByteLimit: 100_000
+        )
+        let coordinator = OAuthCoordinator()
+        let server = LocalMCPServer(
+            instanceID: "test-instance", tools: [tool], authCoordinator: coordinator,
+            toolExecutor: ConfiguredToolExecutor(tools: [tool], environment: ExecutableLocator.toolEnvironment),
+            artifactStore: store
+        )
+        let port = try server.start()
+        defer { server.stop() }
+        let base = try #require(URL(string: "http://127.0.0.1:\(port)"))
+        try await waitForServerReady(base: base)
+        let token = try await authorizedAccessToken(base: base, coordinator: coordinator, server: server)
+        let call = try await postJSON(
+            url: base.appendingPathComponent("mcp/test-instance"), bearerToken: token,
+            body: ["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": ["name": tool.id, "arguments": [:]]]
+        )
+        #expect(call.data.count <= LocalMCPServer.mcpCallToolResultByteLimit)
+        let result = try #require(call.json["result"] as? [String: Any])
+        let structured = try #require(result["structuredContent"] as? [String: Any])
+        #expect(structured["succeeded"] as? Bool == true)
+        #expect(structured["reason"] as? String == "ok")
+        #expect(structured["truncatedStdout"] as? Bool == cut)
+        #expect(structured["stdout"] as? String == prefix)
+        guard cut else {
+            #expect(structured["stdoutArtifact"] == nil)
+            return
+        }
+        let artifact = try #require(structured["stdoutArtifact"] as? [String: Any])
+        #expect(artifact["sizeBytes"] as? Int == byteCount)
+        #expect(artifact["expiresInSeconds"] as? Int == 90)
+        #expect(artifact["downloadsAllowed"] as? Int == 2)
+        #expect(artifact["complete"] as? Bool == true)
+        let uri = try #require(artifact["uri"] as? String)
+        let content = try #require(result["content"] as? [[String: Any]])
+        #expect(content.first { $0["type"] as? String == "resource_link" }?["uri"] as? String == uri)
+        let url = try #require(URL(string: uri))
+        let download = try await getWithHeaders(url: url)
+        #expect(download.statusCode == 200)
+        #expect(download.data == Data(output.utf8))
+    }
+
     @Test func diskBackedStdoutRoundTripsExactBytesChecksumAndDownloadLifecycle() async throws {
         let root = try Self.makeTemporaryDirectory(prefix: "macremote-disk-stdout")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -5306,6 +5371,9 @@ struct StdoutArtifactTests {
         let structured = try #require(result["structuredContent"] as? [String: Any])
         #expect(structured["truncatedStdout"] as? Bool == true)
         #expect(structured["reason"] as? String == "output_limit")
+        let artifact = try #require(structured["stdoutArtifact"] as? [String: Any])
+        #expect(artifact["complete"] as? Bool == false)
+        #expect(artifact["sizeBytes"] as? Int == hardLimit)
         let content = try #require(result["content"] as? [[String: Any]])
         let resourceLink = try #require(content.first { $0["type"] as? String == "resource_link" })
         #expect((resourceLink["description"] as? String)?.contains("configured limit") == true)
@@ -5409,6 +5477,7 @@ struct StdoutArtifactTests {
             ("html", ".html", "text/html"),
             ("markdown", ".md", "text/markdown"),
             ("invalid-json-prefix", ".txt", "text/plain"),
+            ("escaped-inline", ".txt", "text/plain"),
             ("escaped-text", ".txt", "text/plain"),
             ("text", ".txt", "text/plain")
         ]
@@ -5429,6 +5498,8 @@ struct StdoutArtifactTests {
             #expect(structured["reason"] as? String == "ok")
             let content = try #require(result["content"] as? [[String: Any]])
             let resourceLink = try #require(content.first { $0["type"] as? String == "resource_link" })
+            let artifact = try #require(structured["stdoutArtifact"] as? [String: Any])
+            #expect(artifact["uri"] as? String == resourceLink["uri"] as? String)
             #expect((resourceLink["name"] as? String)?.hasSuffix(item.suffix) == true)
             #expect(resourceLink["mimeType"] as? String == item.mimeType)
             try await assertArtifactRouteContentTypeMatchesDeclaredMIME(resourceLink: resourceLink)
@@ -5522,12 +5593,14 @@ struct StdoutArtifactTests {
         #expect(download.data == expected)
     }
 
-    @Test func artifactStagingFailureReturnsCompletedCommandResultNotProtocolError() async throws {
+    @Test(arguments: [false, true])
+    func artifactStagingFailureReturnsCompletedCommandResultNotProtocolError(storeFull: Bool) async throws {
         let root = try Self.makeTemporaryDirectory(prefix: "macremote-failed-stdout-stage")
         defer { try? FileManager.default.removeItem(at: root) }
         let artifactStore = ArtifactStore(
             rootDirectory: root.appendingPathComponent("store", isDirectory: true),
-            maxSizeBytes: 1
+            maxSizeBytes: storeFull ? 200_000 : 1,
+            maxTotalBytes: storeFull ? 0 : 200_000
         )
         let tool = ToolDefinition(
             id: "test_stage_failure",
@@ -5578,6 +5651,7 @@ struct StdoutArtifactTests {
         #expect(structured["reason"] as? String == "internal_error")
         #expect(structured["truncatedStdout"] as? Bool == true)
         #expect((structured["stderr"] as? String)?.contains("do not retry") == true)
+        #expect(structured["stdoutArtifact"] == nil)
     }
 
     @Test func bridgeContextForwardsRichContentAndNamespacesMetadataWithoutCollisions() async throws {

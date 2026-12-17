@@ -1814,9 +1814,13 @@ in-process server survives hostile or heavy remote traffic.
   120,000 bytes overall; `registerStdoutArtifact` registers the complete bounded
   spool and appends a `resource_link`, size, and SHA-256. A fully preserved
   stream keeps `reason: "ok"` even when `truncatedStdout` says the inline field is
-  only a head. `output_limit` means the configured hard cap lost bytes;
-  preservation failure is `internal_error` without changing the authoritative
-  process exit status. Download-tool payloads still get a `download_url` via
+  only a head. When the inline output is incomplete and a download exists,
+  `structuredContent.stdoutArtifact` gives the same `uri`, `sizeBytes`, `sha256`,
+  `expiresInSeconds`, and `downloadsAllowed` from the saved file. Its `complete`
+  flag is false if the tool hit its output limit. `output_limit` means the
+  configured hard cap lost bytes. Preservation failure is `internal_error`
+  without changing the authoritative process exit status. Download-tool
+  payloads still get a `download_url` via
   `augmentStructuredContentWithArtifactDownloadURL` and a matching
   `resource_link` whose `mimeType` follows the declared filename.
 - Tunnel watchdog (`Services/TunnelWatchdog.swift`, D28): health-checks the

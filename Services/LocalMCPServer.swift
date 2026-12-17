@@ -2803,7 +2803,15 @@ final class LocalMCPServer: @unchecked Sendable {
                 stdoutArtifact: stdoutArtifact,
                 stdoutPreservationFailed: stdoutPreservationFailed
             )
-            // Download links are built only for the built-in File Transfer
+            let stdoutDescriptor = stdoutArtifact.map { handle in
+                var descriptor = artifactDescriptor(handle: handle, base: base)
+                descriptor["complete"] = !outcome.truncatedStdout
+                return descriptor
+            }
+            if structuredContent["truncatedStdout"] as? Bool == true {
+                structuredContent["stdoutArtifact"] = stdoutDescriptor
+            }
+            // Links derived from stdout are built only for the built-in File Transfer
             // tools, which mint the artifact themselves. Any other tool's
             // output is untrusted text: read for link fields, it could put a
             // MacRemote-authored download link to any address in the result.
@@ -2857,7 +2865,7 @@ final class LocalMCPServer: @unchecked Sendable {
             result = upstreamEnrichment.result
             return .result(boundedToolCallResult(
                 result: result,
-                stdoutPreservedExternally: stdoutArtifact != nil,
+                stdoutDescriptor: stdoutDescriptor,
                 stdoutPreservationFailed: stdoutPreservationFailed
                     || upstreamEnrichment.preservationFailed
             ))
@@ -3073,7 +3081,7 @@ final class LocalMCPServer: @unchecked Sendable {
     /// can expand control characters and the fallback adds another layer.
     private func boundedToolCallResult(
         result: [String: Any],
-        stdoutPreservedExternally: Bool,
+        stdoutDescriptor: [String: Any]?,
         stdoutPreservationFailed: Bool
     ) -> [String: Any] {
         let unbounded = jsonRPCResult(id: nil, result: result)
@@ -3098,7 +3106,10 @@ final class LocalMCPServer: @unchecked Sendable {
             candidateStructured["stdout"] = candidatePrefix.value
             if candidatePrefix.truncated {
                 candidateStructured["truncatedStdout"] = true
-                if !stdoutPreservedExternally && !stdoutPreservationFailed {
+                // Escaping can force the first cut here, even below 48 KB.
+                if let stdoutDescriptor {
+                    candidateStructured["stdoutArtifact"] = stdoutDescriptor
+                } else if !stdoutPreservationFailed {
                     candidateStructured["reason"] = "output_limit"
                 }
             }
@@ -3325,13 +3336,13 @@ final class LocalMCPServer: @unchecked Sendable {
             var spilledMeta = spilledResult["_meta"] as? [String: Any] ?? [:]
             var preservation = [String: Any]()
             if let assistantContentHandle {
-                preservation["assistantContent"] = upstreamPreservationDescriptor(
+                preservation["assistantContent"] = artifactDescriptor(
                     handle: assistantContentHandle,
                     base: base
                 )
             }
             if let userContentHandle {
-                preservation["userContent"] = upstreamPreservationDescriptor(
+                preservation["userContent"] = artifactDescriptor(
                     handle: userContentHandle,
                     base: base
                 )
@@ -3339,7 +3350,7 @@ final class LocalMCPServer: @unchecked Sendable {
             if let metadataHandle {
                 // This pointer stays inside result `_meta`; unlike `content`,
                 // ChatGPT does not expose this channel to the model.
-                preservation["metadata"] = upstreamPreservationDescriptor(
+                preservation["metadata"] = artifactDescriptor(
                     handle: metadataHandle,
                     base: base
                 )
@@ -3376,7 +3387,7 @@ final class LocalMCPServer: @unchecked Sendable {
         )
     }
 
-    private func upstreamPreservationDescriptor(
+    private func artifactDescriptor(
         handle: ArtifactHandle,
         base: String
     ) -> [String: Any] {
@@ -4167,6 +4178,19 @@ final class LocalMCPServer: @unchecked Sendable {
                 "durationSeconds": ["type": "number"],
                 "timedOut": ["type": "boolean"],
                 "truncatedStdout": ["type": "boolean"],
+                "stdoutArtifact": [
+                    "type": "object",
+                    "description": "When stdout is cut, fetch the saved bytes from uri instead of repeating the command. If complete is false, the tool output limit was reached.",
+                    "properties": [
+                        "uri": ["type": "string", "format": "uri"],
+                        "sizeBytes": ["type": "integer"],
+                        "sha256": ["type": "string"],
+                        "expiresInSeconds": ["type": "integer"],
+                        "downloadsAllowed": ["type": "integer"],
+                        "complete": ["type": "boolean"]
+                    ],
+                    "required": ["uri", "sizeBytes", "sha256", "expiresInSeconds", "downloadsAllowed", "complete"]
+                ],
                 "truncatedStderr": ["type": "boolean"],
                 "reason": [
                     "type": "string",
