@@ -4189,8 +4189,7 @@ final class LocalMCPServer: @unchecked Sendable {
                         "downloadsAllowed": ["type": "integer"],
                         "complete": ["type": "boolean"]
                     ],
-                    "required": ["uri", "sizeBytes", "sha256", "expiresInSeconds", "downloadsAllowed", "complete"],
-                    "additionalProperties": false
+                    "required": ["uri", "sizeBytes", "sha256", "expiresInSeconds", "downloadsAllowed", "complete"]
                 ],
                 "truncatedStderr": ["type": "boolean"],
                 "reason": [

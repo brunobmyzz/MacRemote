@@ -87,10 +87,10 @@ has a `reason` to read.
 
 Check `structuredContent.truncatedStdout` before parsing `stdout`, even when
 `reason` is `ok`. If true, fetch `structuredContent.stdoutArtifact.uri` when
-present. The download replaces the inline output. If `complete` is false, the
-tool reached its limit and the download itself is partial. If the link is
-missing, check `reason` and `stderr`. Never repeat a command just to recover
-output.
+present. The download replaces the inline output. `complete` tells you only
+whether the saved output fit within the size limit, while `reason` tells you
+if the command stopped early (`timeout` or `killed`). If the link is missing,
+check `reason` and `stderr`. Never repeat a command just to recover output.
 
 Keep download links private. Anyone with the link can fetch the file without
 signing in. Links expire after 10 minutes or 3 downloads and stop working

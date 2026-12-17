@@ -4933,6 +4933,8 @@ struct MCPUISupportTests {
         #expect(required.contains("reason"))
         #expect(required.contains("stdoutArtifact") == false)
         let artifact = try #require(properties["stdoutArtifact"] as? [String: Any])
+        #expect(outputSchema["additionalProperties"] as? Bool == false)
+        #expect(artifact["additionalProperties"] == nil)
         let fields = try #require(artifact["properties"] as? [String: Any])
         #expect(Set(fields.keys) == ["uri", "sizeBytes", "expiresInSeconds", "downloadsAllowed", "sha256", "complete"])
     }
