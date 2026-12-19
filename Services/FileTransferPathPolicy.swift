@@ -63,8 +63,10 @@ struct FileTransferPathPolicy: Sendable {
     }
 
     /// Never reachable, whatever the owner allowed: the credential stores of
-    /// common tools, MacRemote's own tool registry, and the places where a
-    /// written file would later run or change what apps are trusted.
+    /// common tools, the folders where macOS keeps apps' network caches and
+    /// cookies (which hold sign-in tokens), MacRemote's own tool registry, and
+    /// the places where a written file would later run or change what apps are
+    /// trusted.
     ///
     /// This list is the only limit once the owner allows the whole Mac. It
     /// cannot name every file that holds a secret, so the app tells the owner
@@ -88,6 +90,9 @@ struct FileTransferPathPolicy: Sendable {
             ".npmrc",
             ".pypirc",
             ".codex/auth.json",
+            "Library/Caches",
+            "Library/Cookies",
+            "Library/HTTPStorages",
             "Library/Keychains",
             "Library/LaunchAgents",
             "Library/Preferences",

@@ -717,7 +717,81 @@ enum MCPHTTPResponseBody {
             }
             body.append(byte)
         }
-        return (Data(body), response)
+        var data = hiding(credentials(in: request), in: Data(body))
+        // A part of the address is only a guess, so it is hidden where a server
+        // repeats the address: in a refusal. In any other reply it can be a
+        // name the app asked for, or the address of the sign-in service.
+        let likelyKeys = likelyKeys(inAddressOf: request)
+        if !likelyKeys.isEmpty, isRefusal(response, body: data) {
+            data = hiding(likelyKeys, in: data)
+        }
+        return (data, response)
+    }
+
+    /// True when a reply says no: a failed status, a JSON-RPC error, a tool's
+    /// own error, or a task that failed or ended with one.
+    private static func isRefusal(_ response: URLResponse, body: Data) -> Bool {
+        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return true }
+        let message = jsonRPCMessage(from: body)
+        if let error = message?["error"], !(error is NSNull) { return true }
+        let result = message?["result"] as? [String: Any]
+        let taskResult = result?["result"] as? [String: Any]
+        return result?["status"] as? String == "failed"
+            || [result, taskResult].contains { $0?["isError"] as? Bool == true }
+    }
+
+    /// The sign-in values in a request's headers: `Authorization`, with and
+    /// without its scheme, and any header named like a key. An `Mcp-` header
+    /// repeats a tool argument, which is the app's own data.
+    private static func credentials(in request: URLRequest) -> [String] {
+        (request.allHTTPHeaderFields ?? [:]).flatMap { name, value -> [String] in
+            guard !name.lowercased().hasPrefix("mcp-"),
+                  name.range(of: secretName, options: [.regularExpression, .caseInsensitive]) != nil else {
+                return []
+            }
+            return [value] + value.split(separator: " ").dropFirst().map(String.init)
+        }
+    }
+
+    /// The parts of a request's address that may be a key. A project's name or
+    /// ID looks the same.
+    private static func likelyKeys(inAddressOf request: URLRequest) -> [String] {
+        guard let url = request.url, let address = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return []
+        }
+        let inPath = address.percentEncodedPath.split(separator: "/").map(String.init)
+            .filter(LocalMCPScanner.isSecretLikeURLSegment)
+        let inQuery = (address.percentEncodedQueryItems ?? []).flatMap { item -> [String] in
+            guard let value = item.value,
+                  LocalMCPScanner.isSecretLikeURLSegment(value)
+                    || item.name.range(of: secretName, options: [.regularExpression, .caseInsensitive]) != nil else {
+                return []
+            }
+            return [value, value.removingPercentEncoding ?? value]
+        }
+        return inPath + inQuery
+    }
+
+    private static let secretName = "auth|key|token|secret|cookie"
+
+    /// Replaces each credential with "[hidden]". A server that repeats what it
+    /// was sent, usually in an error message, must not pass MacRemote's
+    /// sign-in on to the app that made the call.
+    static func hiding(_ credentials: [String], in body: Data) -> Data {
+        var body = body
+        // JSON may write "/" as "\\/".
+        let credentials = credentials + credentials.map { $0.replacing("/", with: "\\/") }
+        // Longest first, so a value inside another one leaves nothing behind.
+        // A short value is no secret, and would blank out ordinary text.
+        for credential in credentials.sorted(by: { $0.count > $1.count }) where credential.count >= 8 {
+            let secret = Data(credential.utf8), mark = Data("[hidden]".utf8)
+            var start = body.startIndex
+            while let range = body.range(of: secret, in: start..<body.endIndex) {
+                body.replaceSubrange(range, with: mark)
+                start = range.lowerBound + mark.count
+            }
+        }
+        return body
     }
 
     /// The body is either plain JSON or a Server-Sent Events stream whose last
@@ -725,7 +799,7 @@ enum MCPHTTPResponseBody {
     /// SSE allows CRLF, and Swift treats "\r\n" as one character, so splitting
     /// on "\n" alone finds nothing in such a stream.
     static func jsonRPCMessage(from data: Data) -> [String: Any]? {
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        if let object = try? JSONSerialization.checkedObject(with: data) as? [String: Any] {
             return object
         }
 
@@ -743,7 +817,7 @@ enum MCPHTTPResponseBody {
             let body = dataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             guard body.hasPrefix("{"),
                   let eventData = body.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: eventData) as? [String: Any] else {
+                  let object = try? JSONSerialization.checkedObject(with: eventData) as? [String: Any] else {
                 continue
             }
             return object

@@ -3145,7 +3145,7 @@ final class LocalMCPServer: @unchecked Sendable {
         guard structuredContent["succeeded"] as? Bool == true,
               let stdout = structuredContent["stdout"] as? String,
               let data = stdout.data(using: .utf8),
-              var payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var payload = try? JSONSerialization.checkedObject(with: data) as? [String: Any],
               let artifactPath = payload["artifact_path"] as? String,
               artifactPath.hasPrefix(Self.artifactPathPrefix) else {
             return structuredContent
@@ -3168,7 +3168,7 @@ final class LocalMCPServer: @unchecked Sendable {
     private func stdoutJSONPayload(from structuredContent: [String: Any]) -> [String: Any]? {
         guard let stdout = structuredContent["stdout"] as? String,
               let data = stdout.data(using: .utf8),
-              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let payload = try? JSONSerialization.checkedObject(with: data) as? [String: Any] else {
             return nil
         }
         return payload
@@ -3584,17 +3584,15 @@ final class LocalMCPServer: @unchecked Sendable {
 
         if let spool = outcome.stdoutSpool {
             guard spool.sizeBytes <= Self.maximumJSONValidationBytes,
-                  let stream = InputStream(url: spool.fileURL) else {
+                  let data = try? Data(contentsOf: spool.fileURL, options: .mappedIfSafe) else {
                 return false
             }
-            stream.open()
-            defer { stream.close() }
-            return (try? JSONSerialization.jsonObject(with: stream)) != nil
+            return (try? JSONSerialization.checkedObject(with: data)) != nil
         }
 
         let data = Data(outcome.stdout.utf8)
         guard data.count <= Self.maximumJSONValidationBytes else { return false }
-        return (try? JSONSerialization.jsonObject(with: data)) != nil
+        return (try? JSONSerialization.checkedObject(with: data)) != nil
     }
 
     private func artifactToken(from path: String) -> String? {
@@ -5139,7 +5137,7 @@ private struct HTTPRequest {
     /// Foundation reads `-1e999` as negative infinity, which no response could
     /// echo back.
     func jsonObject() throws -> Any {
-        let object = try JSONSerialization.jsonObject(with: body, options: [])
+        let object = try JSONSerialization.checkedObject(with: body)
         let isContainer = object is NSArray || object is NSDictionary
         guard JSONSerialization.isValidJSONObject(isContainer ? object : [object]) else {
             throw InvalidJSONObjectError()

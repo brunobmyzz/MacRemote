@@ -482,8 +482,15 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   and every stdio MCP server starts in an empty, read-only folder
   (`ProcessRunner.emptyWorkingDirectory`). Do not give either the app's own
   working directory: it is `/`, where a relative path names any file.
+- Send every network request through `PrivateNetworkSession.shared`, never
+  `URLSession.shared`, which writes sign-in headers to a cache file on disk.
+  The one exception is `CloudflaredDownloader`, which has its own session
+  without a cache, because that download moves between a fixed list of hosts.
 - Serialize JSON with `JSONSerialization.checkedData`; `data(withJSONObject:)`
   raises an uncatchable exception on non-finite numbers.
+- Parse JSON from a server, an app, or a tool with
+  `JSONSerialization.checkedObject`, which limits nesting before it parses,
+  never `jsonObject(with:)`.
 - Read pipes and files with calls that return errors (`read(2)`/`poll(2)`,
   `FileHandle.read(upToCount:)`), never `availableData` or
   `readData(ofLength:)`; set `F_SETNOSIGPIPE` on pipes the app writes to.

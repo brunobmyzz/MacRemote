@@ -496,7 +496,7 @@ final class TunnelService: @unchecked Sendable {
         var request = URLRequest(url: url)
         request.timeoutInterval = 2
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        guard let (data, _) = try? await PrivateNetworkSession.shared.data(for: request) else { return nil }
         return readyConnectionCount(from: data)
     }
 
@@ -512,7 +512,7 @@ final class TunnelService: @unchecked Sendable {
         request.timeoutInterval = 5
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/dns-json", forHTTPHeaderField: "Accept")
-        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        guard let (data, _) = try? await PrivateNetworkSession.shared.data(for: request) else { return nil }
         return addressExists(from: data)
     }
 

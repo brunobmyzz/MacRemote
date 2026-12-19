@@ -104,7 +104,9 @@ enum JSONValue: Codable, Hashable, Sendable {
     }
 }
 
-struct InvalidJSONObjectError: Error {}
+struct InvalidJSONObjectError: LocalizedError {
+    var errorDescription: String? { "The JSON is not valid or is nested too deeply." }
+}
 
 extension JSONSerialization {
     /// Serializes like `data(withJSONObject:)`, but throws for an object that is
@@ -118,5 +120,45 @@ extension JSONSerialization {
             throw InvalidJSONObjectError()
         }
         return try data(withJSONObject: object, options: options)
+    }
+
+    /// Parses like `jsonObject(with:)`, for data from a server, an app, or a
+    /// tool, and refuses JSON nested past the limit.
+    static func checkedObject(with data: Data, options: ReadingOptions = []) throws -> Any {
+        guard nestsWithinLimit(data) else { throw InvalidJSONObjectError() }
+        return try jsonObject(with: data, options: options)
+    }
+
+    /// Don't raise it. A tool's schema may use 64 levels.
+    private static let maximumNesting = 96
+
+    private static func nestsWithinLimit(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            var depth = 0
+            var isInString = false, isEscaped = false
+            for byte in bytes {
+                // JSON is UTF-8 (RFC 8259), where this byte has no place.
+                // Foundation also reads UTF-16, which this can't count.
+                if byte == 0 { return false }
+                if isInString {
+                    if isEscaped {
+                        isEscaped = false
+                    } else if byte == UInt8(ascii: "\\") {
+                        isEscaped = true
+                    } else if byte == UInt8(ascii: "\"") {
+                        isInString = false
+                    }
+                    continue
+                }
+                switch byte {
+                case UInt8(ascii: "\""): isInString = true
+                case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
+                case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
+                default: break
+                }
+                if depth > maximumNesting { return false }
+            }
+            return true
+        }
     }
 }

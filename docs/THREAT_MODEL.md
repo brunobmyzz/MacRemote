@@ -527,7 +527,9 @@ path containing `..` is refused. Listings omit protected entries, and archiving
 a folder that contains one is refused, so a walk cannot carry protected files
 out. The protected list includes `~/Library/LaunchAgents` and
 `~/Library/Preferences` because a file written there would later run or change
-what apps are trusted. `write_file`, `append_file`, and `replace_in_file`
+what apps are trusted, and `~/Library/Caches`, `~/Library/Cookies`, and
+`~/Library/HTTPStorages` because macOS keeps apps' network data there, sign-ins
+included. `write_file`, `append_file`, and `replace_in_file`
 carry the `write` capability and `upload_file` the `destructive` one, so each
 call needs host approval. These tools are Not Shared by default and never enter
 `tools.json`. The full policy is in

@@ -272,7 +272,7 @@ struct MCPUpstreamOAuthClient: Sendable {
     private let signInTimeout: TimeInterval
 
     init(
-        urlSession: URLSession = .shared,
+        urlSession: URLSession = PrivateNetworkSession.shared,
         store: MCPUpstreamOAuthStore = .shared,
         openURL: @escaping URLOpener,
         signInTimeout: TimeInterval = MCPUpstreamOAuthClient.defaultSignInTimeout
@@ -635,7 +635,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         let (data, response) = try await send(request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let object = try? JSONSerialization.checkedObject(with: data) as? [String: Any],
               let clientID = object["client_id"] as? String, !clientID.isEmpty else {
             throw MCPUpstreamOAuthError.registrationFailed(
                 "HTTP \(status)\(Self.detail(from: data))"
@@ -658,9 +658,14 @@ struct MCPUpstreamOAuthClient: Sendable {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = Data(Self.formEncoded(fields).utf8)
-        let (data, response) = try await send(request)
+        var (data, response) = try await send(request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let object = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        if !(200..<300).contains(status) {
+            // The owner sees this text on the server's page and in Activity.
+            let secrets = ["code", "code_verifier", "refresh_token", "token"].compactMap { fields[$0] }
+            data = MCPHTTPResponseBody.hiding(secrets, in: data)
+        }
+        let object = (try? JSONSerialization.checkedObject(with: data) as? [String: Any]) ?? [:]
         // The server is in trouble or asks to slow down. That says nothing
         // about the token, so it must not read as the server refusing it.
         guard status < 500, status != 429 else {
@@ -718,7 +723,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             return nil
         }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return try? JSONSerialization.checkedObject(with: data) as? [String: Any]
     }
 
     /// Sends one sign-in request under a deadline and a size limit. A server

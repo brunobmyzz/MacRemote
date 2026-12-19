@@ -132,8 +132,9 @@ by default, up to the whole Mac if the owner chose that. A few locations are
 never reachable, whatever the owner allowed: SSH and GnuPG keys; the AWS,
 Azure, Kubernetes, Docker, Cloudflare, GitHub CLI, and Google Cloud credential
 folders; `.netrc`, `.npmrc`, and `.pypirc`; Codex's `auth.json`; keychains,
-launch agents, and app preferences; and MacRemote's own data. Any other file in
-an allowed folder is reachable, even one that holds a secret.
+launch agents, and app preferences, caches, and cookies; and MacRemote's own
+data. Any other file in an allowed folder is reachable, even one that holds a
+secret.
 
 MacRemote checks `path` and `base` before anything runs. A path it refuses
 (outside the allowed folders, protected, relative, or with `..`) ends the call

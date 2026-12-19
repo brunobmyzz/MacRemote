@@ -7,7 +7,7 @@ actor MCPHTTPBridgeClient {
     private var sessions: [String: MCPBridgeConnection] = [:]
 
     init(
-        urlSession: URLSession = .shared,
+        urlSession: URLSession = PrivateNetworkSession.shared,
         oauthStore: MCPUpstreamOAuthStore = .shared,
         maximumResponseBytes: Int = MCPHTTPResponseBody.maximumBytes
     ) {

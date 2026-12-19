@@ -1365,7 +1365,7 @@ final class MCPStdioMessageInbox: @unchecked Sendable {
             // A line with a method is the server's: a request when it has an
             // id, otherwise a notification, which is ignored.
             guard let lineData = rawLine.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let object = try? JSONSerialization.checkedObject(with: lineData) as? [String: Any],
                   let id = Self.idString(from: object["id"]) else {
                 continue
             }
