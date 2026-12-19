@@ -819,9 +819,9 @@ path policy, the destination (no file there unless `overwrite`, a regular file
 with one hard link if there is), its folder (exists, and passes the same save
 checks as an edit), and room in staging. A legacy session gets a tool error
 naming Write File; a modern request that did not declare `upload` gets
-`-32021`. After approval the call answers `upload_required` with one `path`
-target under the MCP address, sent with `credentials: "include"`, and a
-`requestState`; it never becomes a task. `FileUploadStore`
+`-32021`. After approval the call answers `input_required` with a
+`requestState` and, in the extension's `_meta`, one `path` target under the MCP
+address, sent with `credentials: "include"`; it never becomes a task. `FileUploadStore`
 (`Services/FileUploads.swift`) holds each upload in memory for an hour,
 bound to the app's client ID, the tool name, the arguments compared as JSON,
 and the approved tool definition, plus the real path the first call's `path`

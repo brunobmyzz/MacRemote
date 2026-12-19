@@ -66,10 +66,10 @@ in `stdout` and errors in `stderr`. A failed call is a normal result with
 `isError: true`.
 
 A call can first get an interim reply instead, marked by `resultType`: `task`
-(the call runs in the background), `input_required` (a question for the user),
-or `upload_required` (MacRemote is waiting for a file). Collect the task's
-result, answer the question, or send the file first. Only the completed result
-has a `reason` to read.
+(the call runs in the background) or `input_required` (a question for the user
+in `inputRequests`, or, without `inputRequests`, a file MacRemote is waiting
+for). Collect the task's result, answer the question, or send the file first.
+Only the completed result has a `reason` to read.
 
 | `reason` | What happened | What to do |
 |---|---|---|

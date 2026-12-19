@@ -530,11 +530,12 @@ def run_files(client: MCPClient) -> dict:
     # The whole flow, with a body larger than any request read whole.
     data = os.urandom(300 * 1024)
     arguments, first = first_call("stress-upload.bin", data)
-    targets = first.get("uploads") or [{}]
+    targets = ((first.get("_meta") or {}).get(FILES_EXTENSION) or {}).get("uploads") or [{}]
     state = first.get("requestState")
     checks.append({
         "name": "first_call_asks_for_the_bytes",
-        "passed": first.get("resultType") == "upload_required"
+        "passed": first.get("resultType") == "input_required"
+        and "inputRequests" not in first
         and len(targets) == 1
         and targets[0].get("credentials") == "include"
         and str(targets[0].get("path", "")).startswith("/uploads/")

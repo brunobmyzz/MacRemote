@@ -420,7 +420,9 @@ Upload File (`filesystem_upload_file`, decision D83) is the one way an app
 sends MacRemote a file out of band (MCP files extension,
 `io.modelcontextprotocol/files`, a draft). Keep it to one tool, one route
 (`PUT <MCP path>/uploads/<token>`), and one record type (`FileUploadStore`,
-where every state change lives). Never answer `upload_required` to a request
+where every state change lives). Ask for a file only with the
+draft's current shape: `input_required`, the target under the extension's key
+in `_meta`, and no `inputRequests`. Never ask a request
 that did not declare `upload`, and never let the first call become a task.
 Validate everything that does not need the bytes, staging room included,
 before approval; the transfer route authenticates like the MCP path and

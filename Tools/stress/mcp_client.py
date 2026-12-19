@@ -453,7 +453,7 @@ class MCPClient:
         token: str | None | bool = True,
         timeout: float = 60.0,
     ) -> int:
-        """Sends a file's bytes to an `upload_required` target (SPEC D83): a
+        """Sends a file's bytes to an upload request's target (SPEC D83): a
         `path` target resolves under the MCP address. `token=True` sends this
         client's bearer token, as `credentials: "include"` asks; a string
         sends that one, and None sends none. Returns the HTTP status."""

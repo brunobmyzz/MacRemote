@@ -178,8 +178,12 @@ struct FileUploadTests {
 
     private static func uploadRequest(in response: MCPTestHTTPResponse) throws -> (target: [String: Any], requestState: String) {
         let result = try #require(response.result, "\(response.json)")
-        #expect(result["resultType"] as? String == "upload_required")
-        let uploads = try #require(result["uploads"] as? [[String: Any]])
+        #expect(result["resultType"] as? String == "input_required")
+        // A client must fail the call if an upload request carries this, even empty.
+        #expect(result["inputRequests"] == nil)
+        let meta = try #require(result["_meta"] as? [String: Any])
+        let files = try #require(meta[FileUploadStore.extensionIdentifier] as? [String: Any])
+        let uploads = try #require(files["uploads"] as? [[String: Any]])
         #expect(uploads.count == 1)
         return (try #require(uploads.first), try #require(result["requestState"] as? String))
     }

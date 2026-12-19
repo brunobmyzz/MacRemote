@@ -2231,7 +2231,7 @@ final class LocalMCPServer: @unchecked Sendable {
     ///
     /// A bridged server's questions reach the app through the handoff
     /// (SPEC D82); a request that carries `requestState` continues a call
-    /// that was answered with `input_required`.
+    /// that was answered with `input_required`, for a question or a file.
     private func callTool(
         id: Any?,
         message: [String: Any],
@@ -2342,7 +2342,9 @@ final class LocalMCPServer: @unchecked Sendable {
     /// Answers Upload File's first call, once the owner approved it, with
     /// where to send the bytes (SPEC D83): one `path` target under the MCP
     /// address, sent with the app's own credential, and a `requestState`
-    /// bound to this app, tool, arguments, and tool definition.
+    /// bound to this app, tool, arguments, and tool definition. The target
+    /// goes in the extension's `_meta` of an `input_required` result that
+    /// never carries `inputRequests`: that key makes the app fail the call.
     private func uploadRequired(
         tool: ToolDefinition,
         arguments: [String: Any],
@@ -2364,15 +2366,19 @@ final class LocalMCPServer: @unchecked Sendable {
         case .success(let upload):
             eventHandler?(.log(.info, "\(tool.name) is waiting for \(appName(client)) to send the file."))
             return .result([
-                "resultType": "upload_required",
-                "uploads": [[
-                    "fileId": file.id,
-                    "path": "\(Self.uploadPathSegment)/\(upload.transferToken)",
-                    "method": "PUT",
-                    "credentials": "include",
-                    "expiresAt": upload.transferExpiresAt.ISO8601Format()
-                ]],
-                "requestState": upload.requestState
+                "resultType": "input_required",
+                "requestState": upload.requestState,
+                "_meta": [
+                    FileUploadStore.extensionIdentifier: [
+                        "uploads": [[
+                            "fileId": file.id,
+                            "path": "\(Self.uploadPathSegment)/\(upload.transferToken)",
+                            "method": "PUT",
+                            "credentials": "include",
+                            "expiresAt": upload.transferExpiresAt.ISO8601Format()
+                        ]]
+                    ]
+                ]
             ])
         }
     }

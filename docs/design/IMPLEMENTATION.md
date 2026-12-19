@@ -1001,8 +1001,9 @@ makes the tool a task. In `executeToolCall`, after `validate` (which runs
 `NativeToolExecutor.validateUpload`), `FileUploadStore.refusal` checks
 staging room and `ToolExecuting.uploadDestination` pins the real path before
 the approval gate; once approved, `uploadRequired` calls
-`FileUploadStore.begin` with it and answers `upload_required` with a `path` target
-`/uploads/<transfer token>` (`uploadPathSegment`), `PUT`,
+`FileUploadStore.begin` with it and answers `input_required` with no
+`inputRequests` and, under `_meta["io.modelcontextprotocol/files"].uploads`, a
+`path` target `/uploads/<transfer token>` (`uploadPathSegment`), `PUT`,
 `credentials:"include"`, `expiresAt`. A request with a `requestState` goes to
 `finishUpload` first and to `resumeHeldCall` only when the handle is not an
 upload's: `FileUploadStore.claim` returns `.unknown`, `.invalid` (`-32602`),
