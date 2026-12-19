@@ -725,6 +725,10 @@ the rule is by shape (`FileTransferPathPolicy.requireReachable`):
   without asking refuses a value that starts with one
   (`requireNoMediaProtocols`), checked by name like jq. A bridged tool's
   URLs are its server's business.
+- A bridged tool whose server is on another computer
+  (`ToolDefinition.mcpBridgeRemoteHost`, read from the address MacRemote uses)
+  is not judged by its paths: that server can't read this Mac's files, so a
+  path in its arguments is its own. Every other check still applies.
 - Every tool process and every stdio MCP server starts in an empty folder that
   cannot be written to (`ProcessRunner.emptyWorkingDirectory`), never where
   the app started (`/`), so any other value names nothing outside it.
@@ -1021,9 +1025,9 @@ on to the calling app.
 
 ### Upstream sign-in (OAuth) for imported HTTP servers
 
-A local HTTP MCP server may protect itself with OAuth instead of a static
-token; Paste 2.x does. MacRemote then acts as an OAuth client of that server
-(D62). The flow follows RFC 9728 (protected resource metadata), RFC 8414
+An HTTP MCP server may protect itself with OAuth instead of a static token;
+Paste 2.x does on this Mac, and Notion does on the internet. MacRemote then
+acts as an OAuth client of that server (D62, D103). The flow follows RFC 9728 (protected resource metadata), RFC 8414
 (authorization server metadata), RFC 7591 (dynamic client registration), RFC
 7636 (PKCE, S256 only), RFC 8707 (the `resource` indicator), and RFC 8252
 (a loopback redirect on `127.0.0.1` with a system-chosen port).
@@ -1031,25 +1035,31 @@ token; Paste 2.x does. MacRemote then acts as an OAuth client of that server
 Invariants:
 
 - Sign-in endpoints must be HTTPS, or plain HTTP only on a loopback host.
-  MacRemote never sends a code or token in the clear to another machine. The
-  check runs when metadata is read and again whenever a stored endpoint is
-  used.
+  MacRemote never sends a code or token in the clear to another machine. A
+  server that is not on this Mac may name only HTTPS endpoints that are not on
+  this Mac either, so it can't have MacRemote call a service meant for this Mac
+  alone. The check runs when metadata is read and again whenever a stored
+  endpoint is used.
 - Authorization server metadata must name the issuer it was fetched for when
   the server named its authorization server. An older server that names none
   is read at its own address, and that document's issuer is used: the server
   controls its own address either way. A protected-resource document for
   another origin is ignored.
 - Callers that find the same expired token share one refresh, so a refresh
-  token is never presented twice.
+  token is never presented twice. `MCPSignInRefresher`, which renews sign-ins
+  before they expire, goes through the same one and never opens a browser. It
+  waits while the Keychain is locked, because it could not save the new token.
 - The reply listener exists only for one attempt, takes the first
   `GET /callback` that carries the attempt's `state`, and closes. Any other
   request, including a callback with another `state` from some other process
   on this Mac, gets a static page and neither completes nor ends the sign-in.
 - MacRemote registers as a public client with `token_endpoint_auth_method:
-  none` and the exact redirect URI it is listening on. It never asks for or
-  stores a client secret.
-- Tokens live in one Keychain item per server URL (service
-  `MacRemote.upstream-mcp-oauth`). They never enter `tools.json`, logs,
+  none` and the exact redirect URI it is listening on, unless the server takes
+  only clients with a secret. A service that lets no app register itself can be
+  used with an app the owner registered there; its reply address is the fixed
+  `http://localhost:43117/callback`.
+- Tokens, and any client secret, live in one Keychain item per server URL
+  (service `MacRemote.upstream-mcp-oauth`). They never enter `tools.json`, logs,
   approval screens, security fingerprints, or runtime identities; the bridge
   header records only the kind `oauth`.
 - A 401 on a bridged call triggers one refresh when the server issued a
@@ -1063,6 +1073,30 @@ Invariants:
 - The credential binding is part of the security fingerprint, so a family that
   moves from a manifest token to MacRemote's sign-in asks for Always Allow
   again.
+
+### Servers on other computers, and their API keys
+
+MacRemote uses an MCP server on another computer only when the owner added its
+address to MacRemote's own list (D103). One that another app's config declares
+was set up for that app: the scanner drops the row before it merges duplicates
+and before reconciliation, so it is never shown, never imported, and never
+keeps tools alive. Such an address must be HTTPS, must hold no user name or
+password, and must not be one of MacRemote's own. The same rules apply to a row
+typed into the file by hand.
+
+- An API key the owner enters, or an app they registered with the service, is
+  one Keychain item per exact server address (`MCPServerAccessStore`, service
+  `MacRemote.upstream-mcp-access`). `mcp-servers.json`, `tools.json`, security
+  fingerprints, and runtime identities hold only the name of the header that
+  carries the key.
+- The key is looked up by the address a request goes to. A row or a saved tool
+  that points elsewhere finds none, sends nothing, and says the key is missing.
+- Only MacRemote's own list can name a header for a saved key. The header can't
+  be one that MacRemote or the system sets, and neither the key nor its prefix
+  can hold a line break.
+- A reply that repeats the key has it replaced with `[hidden]`, whatever header
+  carried it. A key the server refuses is never sent a second time for the same
+  call.
 
 ### Discovery and stable authority
 

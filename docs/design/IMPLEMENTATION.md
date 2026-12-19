@@ -1531,7 +1531,9 @@ itself, the way Codex and Claude Code do.
   response limit.
 - Store: `MCPUpstreamOAuthStore` — one Keychain item per normalized server URL
   (service `MacRemote.upstream-mcp-oauth`), memoized in memory, read
-  non-interactively. `InMemoryKeychainSecretStore` backs tests.
+  non-interactively. A bare "/" path counts as none; an item saved under the
+  former name is still read, and moves at the next write.
+  `InMemoryKeychainSecretStore` backs tests.
 - Model: `MCPBridgeHeaderValueSourceKind.oauth` and
   `MCPBridgeHeader.upstreamOAuthAuthorization`. The kind enters the security
   fingerprint and the canonical runtime identity like any other binding, so a
@@ -1545,7 +1547,9 @@ itself, the way Codex and Claude Code do.
   server or the network did leaves the sign-in in place. Every bridged HTTP
   call runs under one deadline equal to the tool's timeout (`withDeadline` in
   `Support/Deadline.swift`), and one response is capped at 32 MiB
-  (`MCPHTTPResponseBody.data`).
+  (`MCPHTTPResponseBody.data`). That reader, which the scanner uses too, stops
+  an event stream at the answer to its request, because some servers keep the
+  stream open long after it.
 - Scanner: no config file records MacRemote's sign-in, so every scan applies
   `signedInWithMacRemote()` to an HTTP server whose URL has a stored sign-in
   and whose config row declares no `Authorization` of its own
@@ -1570,6 +1574,38 @@ itself, the way Codex and Claude Code do.
   import failure.
 - Tests: `Tests/MacRemoteTests/MCPUpstreamOAuthTests.swift` (real loopback
   listener, mocked server).
+
+## MCP servers on other computers (added 2026-12-19)
+
+Decision D103. The services and models:
+
+- Local or remote: `LocalMCPScanner.isLoopbackMCPURL` is the one test, and
+  `ToolDefinition.mcpBridgeRemoteHost` is the host to name for a remote tool
+  (nil for every tool that runs on this Mac).
+- List: an address row in `mcp-servers.json` may have `"apiKeyHeader"`, the
+  header that carries the saved key. `AddedMCPServers.address(from:macRemoteAddresses:)`,
+  `apiKeyHeader(from:)`, and `apiKey(from:prefix:)` check what the owner types;
+  `setAPIKeyHeader(_:named:)` changes the row later. Remote rows of other apps
+  are dropped by `LocalMCPScanner.isOwnersToUse`, in a scan and for
+  reconciliation.
+- Keys and own apps: `Services/MCPServerAccessStore.swift`, in the Keychain
+  (service `MacRemote.upstream-mcp-access`), keyed like the sign-ins. Tools
+  carry `MCPBridgeHeaderValueSourceKind.savedKey` and the header's name.
+  `MCPServerAccessError` holds the sentences for a missing, locked, or refused
+  key, a missing permission, and a server that can't be reached.
+- Listing: `MCPUpstreamToolCollector` follows `nextCursor` over HTTP and stdio,
+  up to 50 pages and 2,000 tools. Anything short of the whole list is an error.
+  `LocalMCPProbeResult.skillsReadFailed` tells a failed skills read from a
+  server without skills.
+- Sign-in required: a call that gets a 401 from a server it sent no sign-in to
+  ends with `ToolExecutionOutcome.needsSignIn`.
+- Keeping sign-ins fresh: `Services/MCPSignInRefresher.swift` looks at launch
+  and every 30 minutes, and renews what has expired or will within 35 minutes.
+- Descriptions: `LocalMCPServer.servedSummary(of:)` serves a bridged tool's
+  whole description, up to 8,192 characters, unless the owner rewrote the
+  summary. The saved summary is still its first 600 characters.
+- Tests: `RemoteMCPServersTests.swift`, `MCPSignInRefresherTests.swift`,
+  `AddedMCPServersTests.swift`, and `MCPUpstreamOAuthTests.swift`.
 
 ## Automatic discovery (added 2026-07-04)
 
@@ -1632,7 +1668,7 @@ address on this Mac without editing another app's config.
   slug. The static parsers check the sheet's input: `commandItems(from:)` splits
   with quotes and backslashes and never expands `~` or `$NAME`,
   `environment(from:)` reads `NAME=value` lines, and `address(from:)` accepts
-  http or https on `127.0.0.1`, `localhost`, or `[::1]`.
+  https anywhere and http only on this Mac.
 - AppModel: `addedMCPServerList`, `addMCPServer(name:server:)` (refused during
   a scan or when the command is not found; writes, rescans config only, then
   imports with intent `.add`), `removeAddedMCPServer(candidateID:)` (removes the

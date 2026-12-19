@@ -147,6 +147,12 @@ registry, logs, or fingerprints. A server that answers 401 can only make
 MacRemote show **Sign In…**; it cannot make MacRemote open anything without
 the user clicking that verb.
 
+A server on another computer (D103) is used only after the owner adds its HTTPS
+address to MacRemote. It can't send MacRemote to a sign-in address on this Mac,
+and it can't answer for another server: tokens and API keys are bound to the
+address they were entered for. It can read every argument of a call it gets and
+can return anything, so its tools' results are as untrusted as any web page.
+
 Claimless `server/discover` is handled as an unknown legacy method, which lets a
 dual-era client fall back automatically to `initialize`. Legacy `2025-11-25`,
 `2025-06-18`, and `2025-03-26` clients retain their
