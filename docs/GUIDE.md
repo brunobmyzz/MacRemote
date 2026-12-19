@@ -585,7 +585,9 @@ your Mac, and the app then sends the file straight to MacRemote, up to
 replaces a file unless the call asks to overwrite it. **Claude does not send
 files to MacRemote yet**; apps without file uploads keep using
 `filesystem_write_file`. MCP file uploads are a draft extension, so this may
-change. Through the public link, Cloudflare may refuse a single upload larger
+change. MacRemote follows the draft as it changed on December 14, 2026; an app
+that supports only the older draft can't upload a file until it is updated.
+Through the public link, Cloudflare may refuse a single upload larger
 than its own request limit (100 MB on its free plan).
 
 The download tools return a short-lived link instead of file contents. The link
