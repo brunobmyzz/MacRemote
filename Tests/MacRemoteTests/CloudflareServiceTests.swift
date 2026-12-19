@@ -60,7 +60,7 @@ struct CloudflareServiceTests {
             .success(method: "GET", path: "/zones", result: [zone("a.example")],
                      resultInfo: ["page": 2, "per_page": 50, "total_pages": 2])
         ])
-        let service = CloudflareService(session: Self.mockSession(), executablePath: { _ in nil })
+        let service = CloudflareService(session: Self.mockSession(), cloudflaredPath: { nil }, wranglerPath: { nil })
 
         let zones = try await service.loadZones(apiToken: "test-token")
 
@@ -78,7 +78,7 @@ struct CloudflareServiceTests {
             ]], resultInfo: ["total_pages": 9]),
             .success(method: "GET", path: "/zones", result: [], resultInfo: ["total_pages": 9])
         ])
-        let service = CloudflareService(session: Self.mockSession(), executablePath: { _ in nil })
+        let service = CloudflareService(session: Self.mockSession(), cloudflaredPath: { nil }, wranglerPath: { nil })
 
         #expect(try await service.loadZones(apiToken: "test-token").count == 1)
         #expect(CloudflareURLProtocolMock.requestedPaths().count == 2)
@@ -132,7 +132,7 @@ struct CloudflareServiceTests {
         CloudflareURLProtocolMock.install([
             .failure(method: "GET", path: "/zones", message: "Invalid API token")
         ])
-        let service = CloudflareService(session: session, executablePath: { _ in nil })
+        let service = CloudflareService(session: session, cloudflaredPath: { nil }, wranglerPath: { nil })
 
         do {
             _ = try await service.loadZones(apiToken: "invalid-token")
@@ -147,7 +147,7 @@ struct CloudflareServiceTests {
 
     @Test func signedOutWranglerFailureUsesSourceNeutralGuidance() async {
         let service = CloudflareService(
-            executablePath: { name in name == "wrangler" ? "/usr/bin/false" : nil }
+            cloudflaredPath: { nil }, wranglerPath: { "/usr/bin/false" }
         )
 
         do {
@@ -198,7 +198,7 @@ struct CloudflareServiceTests {
     private static func makeService(session: URLSession) -> CloudflareService {
         CloudflareService(
             session: session,
-            executablePath: { name in name == "cloudflared" ? "/usr/local/bin/cloudflared" : nil }
+            cloudflaredPath: { "/usr/local/bin/cloudflared" }, wranglerPath: { nil }
         )
     }
 
@@ -233,7 +233,7 @@ struct CloudflareServiceTests {
         CloudflareURLProtocolMock.install([])
         let service = CloudflareService(
             session: Self.mockSession(),
-            executablePath: { _ in nil }
+            cloudflaredPath: { nil }, wranglerPath: { nil }
         )
 
         do {
@@ -290,7 +290,7 @@ struct CloudflareServiceTests {
 
         let service = CloudflareService(
             session: session, runner: WranglerFixtureRunner(exitCode: useWrangler ? 0 : 1),
-            executablePath: { _ in "/fixture/tool" }
+            cloudflaredPath: { "/fixture/tool" }, wranglerPath: { "/fixture/tool" }
         )
         let deployment = try await service.deployCustomDomain(
             zone: Self.testZone, subdomain: "macremote",
@@ -994,14 +994,14 @@ struct CloudflareServiceTests {
 
     @Test func signedInWranglerLoadsZonesWithoutPastedToken() async throws {
         CloudflareURLProtocolMock.install([.success(method: "GET", path: "/zones", result: [])])
-        let service = CloudflareService(session: Self.mockSession(), runner: WranglerFixtureRunner(), executablePath: { _ in "/fixture/wrangler" })
+        let service = CloudflareService(session: Self.mockSession(), runner: WranglerFixtureRunner(), cloudflaredPath: { "/fixture/wrangler" }, wranglerPath: { "/fixture/wrangler" })
         #expect(try await service.loadZones().isEmpty)
         #expect(CloudflareURLProtocolMock.requestedPaths().count == 1)
     }
 
     @Test func signedOutWranglerCannotWriteCloudResourcesOrLeakOutput() async throws {
         CloudflareURLProtocolMock.install([])
-        let service = CloudflareService(session: Self.mockSession(), runner: WranglerFixtureRunner(exitCode: 1), executablePath: { _ in "/fixture/tool" })
+        let service = CloudflareService(session: Self.mockSession(), runner: WranglerFixtureRunner(exitCode: 1), cloudflaredPath: { "/fixture/tool" }, wranglerPath: { "/fixture/tool" })
         do {
             _ = try await service.deployCustomDomain(zone: Self.testZone, subdomain: "macremote", localServerURL: URL(string: "http://127.0.0.1:8765")!)
             Issue.record("Expected signed-out failure")

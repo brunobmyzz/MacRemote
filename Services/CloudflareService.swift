@@ -97,26 +97,29 @@ enum CloudflareServiceError: LocalizedError, Equatable {
 struct CloudflareService: Sendable {
     private let session: URLSession
     private let runner: any ProcessRunning
-    private let executablePath: @Sendable (String) -> String?
+    private let locateCloudflared: @Sendable () -> String?
+    private let locateWrangler: @Sendable () -> String?
 
+    /// Each command has its own lookup. MacRemote picks the helper it runs;
+    /// Wrangler is wherever the owner installed it.
     init(
         session: URLSession = PrivateNetworkSession.shared,
         runner: any ProcessRunning = ProcessRunner(allowsStdoutSpooling: false),
-        executablePath: @escaping @Sendable (String) -> String? = {
-            $0 == "wrangler" ? ExecutableLocator.wranglerPath() : ExecutableLocator.executablePath(named: $0)
-        }
+        cloudflaredPath: @escaping @Sendable () -> String?,
+        wranglerPath: @escaping @Sendable () -> String? = { ExecutableLocator.wranglerPath() }
     ) {
         self.session = session
         self.runner = runner
-        self.executablePath = executablePath
+        self.locateCloudflared = cloudflaredPath
+        self.locateWrangler = wranglerPath
     }
 
     func wranglerPath() -> String? {
-        executablePath("wrangler")
+        locateWrangler()
     }
 
     func cloudflaredPath() -> String? {
-        executablePath("cloudflared")
+        locateCloudflared()
     }
 
     static func canLoadZones(apiToken: String?, wranglerPath: String?) -> Bool {

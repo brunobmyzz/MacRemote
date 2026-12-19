@@ -516,11 +516,7 @@ final class AppModel {
         self.tailnetPort = UInt16(exactly: userDefaults.integer(forKey: Self.tailnetPortKey))
             .flatMap { TailnetService.canUse($0) ? $0 : nil } ?? TailnetService.defaultPort
         self.isTailscaleInstalled = locateTailscale() != nil
-        self.cloudflareService = CloudflareService(executablePath: { name in
-            name == "cloudflared"
-                ? helperManager.resolvedExecutablePath()
-                : ExecutableLocator.executablePath(named: name)
-        })
+        self.cloudflareService = CloudflareService(cloudflaredPath: { helperManager.resolvedExecutablePath() })
         self.cloudflareRunTokenStore = cloudflareRunTokenStore ?? CloudflareRunTokenStore()
         self.oauthGrantStore = oauthGrantStore ?? OAuthGrantStore(userDefaults: userDefaults)
         self.oauthClientCredentialStore = oauthClientCredentialStore ?? OAuthClientCredentialStore(userDefaults: userDefaults)

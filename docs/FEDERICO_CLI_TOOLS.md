@@ -272,19 +272,26 @@ Flexible Command passes any arguments through, and serves it as a write. The
 MusicCTL playback, volume, route, playlist, library, favorite, and rating
 writes ask first.
 
-A bridged tool has 60 seconds, unless its CLI allows the call longer. Those get
-a little more than the CLI's own limit, so MacRemote never gives up on a change
-the CLI is still making (DESIGN-SPEC D106):
+MacRemote gives up on a bridged tool after the time below. Where RemCTL,
+MailCTL, or PhotoCTL lets a call run longer than 60 seconds, that is a little
+over its own limit, so MacRemote doesn't give up on a change the CLI is still
+making (DESIGN-SPEC D106):
 
 | Tools | Seconds |
 |---|---|
 | `remctl_set_completion`, `remctl_delete_reminder` | 320 |
 | `remctl_run` | 620 |
+| every other RemCTL tool | 170 |
 | `notesctl_transcribe_audio`, `notesctl_apply_batch`, `notesctl_run` | 940 |
-| `mailctl_search`, `mailctl_run`, and every MailCTL write except `mailctl_template_save` | 200 |
-| `photoctl_search`, `photoctl_preview` | 200 |
+| every other NotesCTL tool | 60 |
+| every MailCTL tool | 200 |
 | `photoctl_export`, `photoctl_match`, `photoctl_duplicates`, `photoctl_run` | 3,600 |
+| every other PhotoCTL tool | 200 |
 | `musicctl_new_releases` (scans the whole cloud library) | 3,600 |
+| every other MusicCTL tool | 60 |
+
+NotesCTL allows its other tools longer too, but they normally finish in
+seconds, and it drops a write still waiting its turn when MacRemote gives up.
 
 In an app that supports MCP Tasks a long call becomes a task after 20 seconds
 (DESIGN-SPEC D81).

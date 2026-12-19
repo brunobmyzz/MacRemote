@@ -586,8 +586,9 @@ infrastructure**: never a user tool, never a preset, never in
   `CloudflaredResolutionCore.resolvedExecutablePath()` prefers the verified
   managed copy and falls back to the external one.
 - **Injection seams:** `TunnelService(resolveCloudflared:)` and
-  `CloudflareService(executablePath:)` are both closures supplied by `AppModel`
-  (`wrangler` still falls through to `ExecutableLocator.wranglerPath()`). `CloudflaredManager`
+  `CloudflareService(cloudflaredPath:)` are both closures supplied by `AppModel`.
+  Wrangler has its own, `wranglerPath:`, which the app leaves at
+  `ExecutableLocator.wranglerPath()` (D105). `CloudflaredManager`
   injects its store root, `URLSession`, external resolver, artifact provider, and
   `SignatureReading`. Tests never touch the real Application Support directory
   and never reach the network.

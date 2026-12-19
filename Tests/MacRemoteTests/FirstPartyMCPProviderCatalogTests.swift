@@ -97,6 +97,12 @@ struct FirstPartyMCPProviderCatalogTests {
         ])
         let byName = Dictionary(uniqueKeysWithValues: tools.map { ($0.mcpStdioBridge!.toolName, $0) })
 
+        // RemCTL allows a batch 300 seconds, a command 600, and its other
+        // changes up to 150 (D106).
+        #expect(byName["update_reminder"]?.timeoutSeconds == 170)
+        #expect(byName["set_completion"]?.timeoutSeconds == 320)
+        #expect(byName["run"]?.timeoutSeconds == 620)
+
         let today = try #require(byName["today"])
         #expect(today.name == "Today's Reminders")
         #expect(today.summary == "Upstream description for today.")
