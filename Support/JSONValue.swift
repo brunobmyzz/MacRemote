@@ -119,4 +119,45 @@ extension JSONSerialization {
         }
         return try data(withJSONObject: object, options: options)
     }
+
+    /// Parses like `jsonObject(with:)`, for data from a server, an app, or a
+    /// tool. Foundation parses by recursion and gives up only at 512 levels,
+    /// which is more than a background thread's stack holds, so a few
+    /// kilobytes of brackets would end the process.
+    static func checkedObject(with data: Data, options: ReadingOptions = []) throws -> Any {
+        guard nestsWithinLimit(data) else { throw InvalidJSONObjectError() }
+        return try jsonObject(with: data, options: options)
+    }
+
+    private static let maximumNesting = 128
+
+    private static func nestsWithinLimit(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            var depth = 0
+            var isInString = false, isEscaped = false
+            for byte in bytes {
+                // JSON is UTF-8 (RFC 8259), where this byte has no place.
+                // Foundation also reads UTF-16, which this can't count.
+                if byte == 0 { return false }
+                if isInString {
+                    if isEscaped {
+                        isEscaped = false
+                    } else if byte == UInt8(ascii: "\\") {
+                        isEscaped = true
+                    } else if byte == UInt8(ascii: "\"") {
+                        isInString = false
+                    }
+                    continue
+                }
+                switch byte {
+                case UInt8(ascii: "\""): isInString = true
+                case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
+                case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
+                default: break
+                }
+                if depth > maximumNesting { return false }
+            }
+            return true
+        }
+    }
 }

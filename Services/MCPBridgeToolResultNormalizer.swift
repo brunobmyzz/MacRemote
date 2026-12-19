@@ -325,7 +325,7 @@ enum MCPBridgeToolResultNormalizer {
 
     private static func textJSON(_ text: String, isEquivalentTo value: Any) -> Bool {
         guard let data = text.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(
+              let parsed = try? JSONSerialization.checkedObject(
                 with: data,
                 options: [.fragmentsAllowed]
               ),

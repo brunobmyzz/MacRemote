@@ -494,6 +494,10 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   Only the Cloudflare helper's download has a session of its own.
 - Serialize JSON with `JSONSerialization.checkedData`; `data(withJSONObject:)`
   raises an uncatchable exception on non-finite numbers.
+- Parse JSON from a server, an app, or a tool with
+  `JSONSerialization.checkedObject`. `jsonObject(with:)` follows nesting by
+  recursion, and a 3 KB body nested 500 levels deep overflows a background
+  thread's stack, which ends the app.
 - Read pipes and files with calls that return errors (`read(2)`/`poll(2)`,
   `FileHandle.read(upToCount:)`), never `availableData` or
   `readData(ofLength:)`; set `F_SETNOSIGPIPE` on pipes the app writes to.
