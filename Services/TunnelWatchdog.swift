@@ -23,7 +23,7 @@ protocol OriginHealthChecking: Sendable {
 struct URLOriginHealthChecker: OriginHealthChecking {
     private let session: URLSession
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = PrivateNetworkSession.shared) {
         self.session = session
     }
 

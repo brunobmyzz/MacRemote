@@ -276,7 +276,7 @@ struct LocalMCPScanner: Sendable {
 
     init(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        urlSession: URLSession = .shared,
+        urlSession: URLSession = PrivateNetworkSession.shared,
         executablePath: @escaping @Sendable (String) -> String? = { ExecutableLocator.executablePath(named: $0) },
         processRunner: any ProcessRunning = ProcessRunner(),
         stdioBridgeClient: MCPStdioBridgeClient = MCPStdioBridgeClient(environment: ExecutableLocator.toolEnvironment),

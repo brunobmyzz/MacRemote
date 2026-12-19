@@ -717,7 +717,36 @@ enum MCPHTTPResponseBody {
             }
             body.append(byte)
         }
-        return (Data(body), response)
+        return (hiding(credentials(in: request), in: Data(body)), response)
+    }
+
+    /// The sign-in values a request carries: `Authorization`, with and without
+    /// its scheme, and any header named like a key.
+    private static func credentials(in request: URLRequest) -> [String] {
+        (request.allHTTPHeaderFields ?? [:]).flatMap { name, value -> [String] in
+            guard name.range(of: "auth|key|token|secret|cookie", options: [.regularExpression, .caseInsensitive]) != nil else {
+                return []
+            }
+            return [value] + value.split(separator: " ").dropFirst().map(String.init)
+        }
+    }
+
+    /// Replaces each credential with "[hidden]". A server that repeats what it
+    /// was sent, usually in an error message, must not pass MacRemote's
+    /// sign-in on to the app that made the call.
+    static func hiding(_ credentials: [String], in body: Data) -> Data {
+        var body = body
+        // Longest first, so a value inside another one leaves nothing behind.
+        // A short value is no secret, and would blank out ordinary text.
+        for credential in credentials.sorted(by: { $0.count > $1.count }) where credential.count >= 8 {
+            let secret = Data(credential.utf8), mark = Data("[hidden]".utf8)
+            var start = body.startIndex
+            while let range = body.range(of: secret, in: start..<body.endIndex) {
+                body.replaceSubrange(range, with: mark)
+                start = range.lowerBound + mark.count
+            }
+        }
+        return body
     }
 
     /// The body is either plain JSON or a Server-Sent Events stream whose last

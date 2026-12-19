@@ -751,10 +751,12 @@ For the File Transfer tools:
 - Protected locations are never reachable, even inside an allowed folder or
   with the whole Mac allowed: `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`,
   `.docker`, `.cloudflared`, `.config/gh`, `.config/gcloud`, `.netrc`,
-  `.npmrc`, `.pypirc`, `.codex/auth.json`, `Library/Keychains`,
+  `.npmrc`, `.pypirc`, `.codex/auth.json`, `Library/Caches`,
+  `Library/Cookies`, `Library/HTTPStorages`, `Library/Keychains`,
   `Library/LaunchAgents`, `Library/Preferences`, and
   `Library/Application Support/MacRemote`, all under the home folder. They hold
-  credentials, MacRemote's own tool registry, and places where a written file
+  credentials (macOS keeps many apps' network requests, sign-in headers
+  included, in the cache folder), MacRemote's own tool registry, and places where a written file
   would later run or change what apps are trusted. The list is a floor, not a
   complete inventory of secrets: with a broad folder allowed, other files that
   hold keys (shell startup files, app settings) are readable.
@@ -1003,6 +1005,19 @@ User-only content never enters unannotated stdout. Distinct annotated and
 multimodal blocks remain real outer MCP content. Upstream metadata is placed in
 collision-safe MacRemote namespaces. Upstream `isError` maps to a failed
 execution without discarding semantic payloads.
+
+### Network requests leave nothing behind
+
+Every request MacRemote makes goes through `PrivateNetworkSession.shared`. It
+keeps no cache, cookies, or passwords on disk, and it follows a redirect only
+to the same scheme, host, and port, so a server can't have MacRemote carry a
+sign-in or a tool's arguments to another host. Never use `URLSession.shared`:
+it writes requests, `Authorization` header included, to a cache file that
+other programs on the Mac can read. MacRemote 1.6 and earlier did that; at
+launch, `clearSharedCache` deletes the file they left. A reply that repeats a
+credential from the request's own headers has it replaced with `[hidden]`
+before anything reads it, so an upstream error can't pass MacRemote's sign-in
+on to the calling app.
 
 ### Upstream sign-in (OAuth) for imported HTTP servers
 

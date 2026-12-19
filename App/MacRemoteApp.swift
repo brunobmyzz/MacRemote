@@ -8,6 +8,7 @@ enum MacRemoteMain {
     @MainActor
     static func main() {
         HelperTether.runIfRequested()
+        PrivateNetworkSession.clearSharedCache()
         MacRemoteApp.main()
     }
 }

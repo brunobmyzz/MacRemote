@@ -272,7 +272,7 @@ struct MCPUpstreamOAuthClient: Sendable {
     private let signInTimeout: TimeInterval
 
     init(
-        urlSession: URLSession = .shared,
+        urlSession: URLSession = PrivateNetworkSession.shared,
         store: MCPUpstreamOAuthStore = .shared,
         openURL: @escaping URLOpener,
         signInTimeout: TimeInterval = MCPUpstreamOAuthClient.defaultSignInTimeout
@@ -658,8 +658,13 @@ struct MCPUpstreamOAuthClient: Sendable {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = Data(Self.formEncoded(fields).utf8)
-        let (data, response) = try await send(request)
+        var (data, response) = try await send(request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if !(200..<300).contains(status) {
+            // This text reaches the app that made the call.
+            let secrets = ["code", "code_verifier", "refresh_token", "token"].compactMap { fields[$0] }
+            data = MCPHTTPResponseBody.hiding(secrets, in: data)
+        }
         let object = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         // The server is in trouble or asks to slow down. That says nothing
         // about the token, so it must not read as the server refusing it.

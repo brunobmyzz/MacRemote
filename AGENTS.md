@@ -482,6 +482,8 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   and every stdio MCP server starts in an empty, read-only folder
   (`ProcessRunner.emptyWorkingDirectory`). Do not give either the app's own
   working directory: it is `/`, where a relative path names any file.
+- Send every network request through `PrivateNetworkSession.shared`, never
+  `URLSession.shared`, which writes sign-in headers to a cache file on disk.
 - Serialize JSON with `JSONSerialization.checkedData`; `data(withJSONObject:)`
   raises an uncatchable exception on non-finite numbers.
 - Read pipes and files with calls that return errors (`read(2)`/`poll(2)`,

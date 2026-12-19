@@ -100,7 +100,7 @@ struct CloudflareService: Sendable {
     private let executablePath: @Sendable (String) -> String?
 
     init(
-        session: URLSession = .shared,
+        session: URLSession = PrivateNetworkSession.shared,
         runner: any ProcessRunning = ProcessRunner(allowsStdoutSpooling: false),
         executablePath: @escaping @Sendable (String) -> String? = { ExecutableLocator.executablePath(named: $0) }
     ) {
