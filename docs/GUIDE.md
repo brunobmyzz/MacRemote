@@ -517,6 +517,7 @@ They reach only the folders you allow:
   with the whole Mac allowed: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`,
   `~/.kube`, `~/.docker`, `~/.cloudflared`, `~/.config/gh`, `~/.config/gcloud`,
   `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.codex/auth.json`,
+  `~/Library/Caches`, `~/Library/Cookies`, `~/Library/HTTPStorages`,
   `~/Library/Keychains`, `~/Library/LaunchAgents`, `~/Library/Preferences`, and
   `~/Library/Application Support/MacRemote`.
   This list cannot name every file that holds a password or a key. Shell

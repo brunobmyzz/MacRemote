@@ -60,32 +60,6 @@ struct LocalMCPServerTests {
         #expect(try other.start(preferredPort: port) != port)
     }
 
-    /// Anyone who knows the public address can send this, with no sign-in.
-    /// Parsing it would overflow the stack and end the process.
-    @Test(arguments: [(95, 201), (505, 400)])
-    func deeplyNestedRequestIsRefused(levels: Int, status: Int) async throws {
-        let server = LocalMCPServer(
-            instanceID: "test-instance",
-            tools: [],
-            authCoordinator: OAuthCoordinator(),
-            toolExecutor: FakeToolExecutor()
-        )
-        let port = try server.start()
-        defer { server.stop() }
-        let base = URL(string: "http://127.0.0.1:\(port)")!
-        try await waitForServerReady(base: base)
-        var request = URLRequest(url: base.appendingPathComponent("register"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // The reply repeats "jwks", so it is written back too.
-        let nested = String(repeating: #"{"a":"#, count: levels) + "1" + String(repeating: "}", count: levels)
-        request.httpBody = Data(#"{"redirect_uris":["http://127.0.0.1:9/callback"],"jwks":\#(nested)}"#.utf8)
-
-        let (_, response) = try await PrivateNetworkSession.shared.data(for: request)
-
-        #expect((response as? HTTPURLResponse)?.statusCode == status)
-    }
-
     @Test func publicHealthDoesNotDiscloseInstanceOrToolSurface() async throws {
         let coordinator = OAuthCoordinator()
         let server = LocalMCPServer(

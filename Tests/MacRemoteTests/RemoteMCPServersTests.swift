@@ -278,10 +278,7 @@ struct RemoteMCPServersTests {
         #expect(ContinuousClock.now - started < .seconds(4))
     }
 
-    /// Foundation reads JSON by recursion and gives up only at 512 levels,
-    /// which is more than a background thread's stack holds: a few kilobytes
-    /// of brackets would end the process, and this test run with it.
-    @Test("JSON nested too deep for the stack is refused", arguments: ["tools/list", "tools/call", "text", "metadata"])
+    @Test("JSON nested past the limit is refused", arguments: ["tools/list", "tools/call", "text", "metadata"])
     func deeplyNestedReply(place: String) async throws {
         let nested = String(repeating: #"{"a":"#, count: 505) + "1" + String(repeating: "}", count: 505)
         let server = try LoopbackHTTPServer { request in

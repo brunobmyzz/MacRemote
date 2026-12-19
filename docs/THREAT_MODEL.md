@@ -204,8 +204,8 @@ It cannot:
   name is the server's own text: one line of visible text, 80 characters at most;
 - use up the Mac with a long answer: one response is cut off at 32 MiB, a tool
   list at 50 pages, 2,000 tools, or 32 MiB in all, a call at the tool's timeout,
-  and a skills read at 10 seconds. JSON nested more than 128 levels deep is
-  refused, because parsing it would overflow the stack and end the app.
+  and a skills read at 10 seconds. JSON nested more than 96 levels deep is
+  refused.
 
 The key or sign-in for such a server stays in the Keychain. It is never in a
 file MacRemote writes, a log, an approval, or a fingerprint. Another program
@@ -595,7 +595,9 @@ path containing `..` is refused. Listings omit protected entries, and archiving
 a folder that contains one is refused, so a walk cannot carry protected files
 out. The protected list includes `~/Library/LaunchAgents` and
 `~/Library/Preferences` because a file written there would later run or change
-what apps are trusted. `write_file`, `append_file`, and `replace_in_file`
+what apps are trusted, and `~/Library/Caches`, `~/Library/Cookies`, and
+`~/Library/HTTPStorages` because macOS keeps apps' network data there, sign-ins
+included. `write_file`, `append_file`, and `replace_in_file`
 carry the `write` capability and `upload_file` the `destructive` one, so each
 call needs host approval. These tools are Not Shared by default and never enter
 `tools.json`. The full policy is in

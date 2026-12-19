@@ -493,13 +493,11 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   `URLSession.shared`, which writes sign-in headers to a cache file on disk.
   The one exception is `CloudflaredDownloader`, which has its own session
   without a cache, because that download moves between a fixed list of hosts.
-  Only the Cloudflare helper's download has a session of its own.
 - Serialize JSON with `JSONSerialization.checkedData`; `data(withJSONObject:)`
   raises an uncatchable exception on non-finite numbers.
 - Parse JSON from a server, an app, or a tool with
-  `JSONSerialization.checkedObject`. `jsonObject(with:)` follows nesting by
-  recursion, and a 3 KB body nested 500 levels deep overflows a background
-  thread's stack, which ends the app.
+  `JSONSerialization.checkedObject`, which limits nesting before it parses,
+  never `jsonObject(with:)`.
 - Read pipes and files with calls that return errors (`read(2)`/`poll(2)`,
   `FileHandle.read(upToCount:)`), never `availableData` or
   `readData(ofLength:)`; set `F_SETNOSIGPIPE` on pipes the app writes to.

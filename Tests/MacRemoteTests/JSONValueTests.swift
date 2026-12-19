@@ -26,4 +26,11 @@ struct JSONValueTests {
         #expect(JSONValue.fromJSONObject(false) == .bool(false))
         #expect(JSONValue.fromJSONObject(true) == .bool(true))
     }
+
+    @Test(arguments: [(96, true), (97, false)])
+    func checkedObjectLimitsNesting(levels: Int, isAccepted: Bool) {
+        let data = Data((String(repeating: "[", count: levels) + String(repeating: "]", count: levels)).utf8)
+
+        #expect(((try? JSONSerialization.checkedObject(with: data)) != nil) == isAccepted)
+    }
 }

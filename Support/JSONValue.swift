@@ -123,16 +123,13 @@ extension JSONSerialization {
     }
 
     /// Parses like `jsonObject(with:)`, for data from a server, an app, or a
-    /// tool. Foundation parses and writes by recursion, and a background
-    /// thread's stack runs out first, so a few kilobytes of brackets would
-    /// end the process.
+    /// tool, and refuses JSON nested past the limit.
     static func checkedObject(with data: Data, options: ReadingOptions = []) throws -> Any {
         guard nestsWithinLimit(data) else { throw InvalidJSONObjectError() }
         return try jsonObject(with: data, options: options)
     }
 
-    /// Writing JSON back with sorted keys overflows at about 140 levels, so
-    /// don't raise this. A tool's schema may use 64 of them.
+    /// Don't raise it. A tool's schema may use 64 levels.
     private static let maximumNesting = 96
 
     private static func nestsWithinLimit(_ data: Data) -> Bool {

@@ -763,8 +763,8 @@ For the File Transfer tools:
   `Library/LaunchAgents`, `Library/Preferences`, and
   `Library/Application Support/MacRemote`, all under the home folder. They hold
   credentials (macOS keeps many apps' network requests, sign-in headers
-  included, in the cache folder), MacRemote's own tool registry, and places where a written file
-  would later run or change what apps are trusted. The list is a floor, not a
+  included, in the cache folder), MacRemote's own tool registry, and places
+  where a written file would later run or change what apps are trusted. The list is a floor, not a
   complete inventory of secrets: with a broad folder allowed, other files that
   hold keys (shell startup files, app settings) are readable.
 - `filesystem_find` has two modes. With a folder it walks the tree with
@@ -1000,8 +1000,7 @@ fails the whole listing, because half a list would look like removed tools
 (`MCPUpstreamToolCollector`). One HTTP response may hold 32 MiB, and an event
 stream is read only up to the answer to the request. JSON nested more than 96
 levels deep is refused, here and in requests from connected apps
-(`JSONSerialization.checkedObject`): the system's parser follows nesting by
-recursion and would overflow the stack, which ends the app.
+(`JSONSerialization.checkedObject`).
 
 A server names its own tools. A title is kept as one line of visible text, 80
 characters at most (`LocalMCPToolSummary.displayTitle`), because the Approval
@@ -1033,14 +1032,15 @@ execution without discarding semantic payloads.
 ### Network requests leave nothing behind
 
 Every request MacRemote makes goes through `PrivateNetworkSession.shared`,
-except the download of Cloudflare's helper, which carries no sign-in and has its
-own redirect rules. The session keeps no cache, cookies, or passwords on disk,
-and it follows a redirect only to the same scheme, host, and port, so a server
-can't have MacRemote carry a sign-in or a tool's arguments to another host.
-Never use `URLSession.shared`: it writes requests, `Authorization` header
-included, to a cache file that other programs on the Mac can read. MacRemote
-1.6 and earlier did that; at launch, `clearSharedCache` deletes the file they
-left.
+except the download of Cloudflare's helper, which carries no sign-in and has
+its own redirect rules. The session keeps no cache, cookies, or passwords on
+disk, and it follows a redirect only to the same scheme, host, and port, so a
+server can't have MacRemote carry a sign-in or a tool's arguments to another
+host. Never use `URLSession.shared`: it writes requests, `Authorization`
+header included, to a cache file that other programs on the Mac can read.
+MacRemote 1.6 and earlier did that; at launch, `clearSharedCache` deletes the
+file they left.
+
 A reply that repeats a credential from the request's headers has it replaced
 with `[hidden]` before anything reads it, so an upstream error can't pass
 MacRemote's sign-in on to the calling app. A part of the address that looks
