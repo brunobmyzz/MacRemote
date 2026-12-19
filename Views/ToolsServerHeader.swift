@@ -73,6 +73,8 @@ struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: V
                 Text(subtitle)
                     .font(TypeRamp.rowDetail)
                     .foregroundStyle(.secondary)
+                    // Wraps in a narrow column: the sign-in state is in it.
+                    .fixedSize(horizontal: false, vertical: true)
                     .countText()
                 detail
             }

@@ -769,7 +769,15 @@ enum MCPHTTPResponseBody {
             body.append(byte)
             if answer?.ends(body) == true { break }
         }
-        return (hiding(credentials(in: request) + (savedKey.map { [$0] } ?? []), in: Data(body)), response)
+        var data = hiding(credentials(in: request) + (savedKey.map { [$0] } ?? []), in: Data(body))
+        // A part of the address is only a guess, so it is hidden where a server
+        // repeats the address: in a refusal. In any other reply it can be a
+        // name the app asked for, or the address of the sign-in service.
+        let likelyKeys = likelyKeys(inAddressOf: request)
+        if !likelyKeys.isEmpty, isRefusal(response, body: data) {
+            data = hiding(likelyKeys, in: data)
+        }
+        return (data, response)
     }
 
     /// Watches an event stream for the answer to one request. A progress
@@ -817,19 +825,32 @@ enum MCPHTTPResponseBody {
         }
     }
 
-    /// The sign-in values a request carries: `Authorization`, with and without
-    /// its scheme, any header named like a key, and a key inside the address.
-    /// An `Mcp-` header repeats a tool argument, which is the app's own data.
+    /// True when a reply says no: a failed status, a JSON-RPC error, or a
+    /// tool's own error.
+    private static func isRefusal(_ response: URLResponse, body: Data) -> Bool {
+        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return true }
+        let message = jsonRPCMessage(from: body)
+        return message?["error"] != nil || (message?["result"] as? [String: Any])?["isError"] as? Bool == true
+    }
+
+    /// The sign-in values in a request's headers: `Authorization`, with and
+    /// without its scheme, and any header named like a key. An `Mcp-` header
+    /// repeats a tool argument, which is the app's own data.
     private static func credentials(in request: URLRequest) -> [String] {
-        let inHeaders = (request.allHTTPHeaderFields ?? [:]).flatMap { name, value -> [String] in
+        (request.allHTTPHeaderFields ?? [:]).flatMap { name, value -> [String] in
             guard !name.lowercased().hasPrefix("mcp-"),
                   name.range(of: secretName, options: [.regularExpression, .caseInsensitive]) != nil else {
                 return []
             }
             return [value] + value.split(separator: " ").dropFirst().map(String.init)
         }
+    }
+
+    /// The parts of a request's address that may be a key. A project's name or
+    /// ID looks the same.
+    private static func likelyKeys(inAddressOf request: URLRequest) -> [String] {
         guard let url = request.url, let address = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return inHeaders
+            return []
         }
         let inPath = address.percentEncodedPath.split(separator: "/").map(String.init)
             .filter(LocalMCPScanner.isSecretLikeURLSegment)
@@ -841,7 +862,7 @@ enum MCPHTTPResponseBody {
             }
             return [value, value.removingPercentEncoding ?? value]
         }
-        return inHeaders + inPath + inQuery
+        return inPath + inQuery
     }
 
     private static let secretName = "auth|key|token|secret|cookie"

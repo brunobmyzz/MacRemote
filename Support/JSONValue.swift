@@ -104,7 +104,9 @@ enum JSONValue: Codable, Hashable, Sendable {
     }
 }
 
-struct InvalidJSONObjectError: Error {}
+struct InvalidJSONObjectError: LocalizedError {
+    var errorDescription: String? { "The JSON is not valid or is nested too deeply." }
+}
 
 extension JSONSerialization {
     /// Serializes like `data(withJSONObject:)`, but throws for an object that is

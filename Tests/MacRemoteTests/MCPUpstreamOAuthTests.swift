@@ -420,6 +420,10 @@ struct MCPUpstreamOAuthTests {
         (400, #"{"error":"invalid_grant"}"#, false),
         (200, #"{"error":"bad_refresh_token"}"#, false),
         (200, "<html>Back soon</html>", true),
+        (403, #"{"error":"invalid_grant"}"#, false),
+        (403, #"{"error":"Forbidden"}"#, true),
+        (400, "<html>Back soon</html>", true),
+        (400, #"{"error":"temporarily_unavailable"}"#, true),
         (503, #"{"error":"invalid_grant"}"#, true),
     ])
     func aFailedRefreshForgetsTheSignInOnlyWhenTheServerRefusedIt(
@@ -613,29 +617,16 @@ struct MCPUpstreamOAuthTests {
         #expect(!MCPUpstreamOAuthStore(keychain: keychain).isSignedIn("https://oauth-mcp.test/"))
     }
 
-    /// They also left out the query, so two servers on this Mac could share a
-    /// sign-in. The one with a query still finds it, and leaves it to the
-    /// other one when it renews.
-    @Test func aSignInSavedWithoutTheQueryIsStillFoundOnThisMac() throws {
+    /// They also left out the query, so two servers on this Mac shared a
+    /// sign-in. Now removing one must not end the other's.
+    @Test func anAddressWithAQueryNeverUsesAnotherServersSignIn() throws {
         let saved = Self.credential(token: "token-1", refreshToken: "refresh-1")
-        let item = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
-        let keychain = InMemoryKeychainSecretStore()
-        try keychain.write(item, account: Self.loopbackURL)
-        try keychain.write(item, account: Self.serverURL)
-        let address = Self.loopbackURL + "?project=alpha"
-        let store = MCPUpstreamOAuthStore(keychain: keychain)
+        let store = MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore())
+        try store.save(saved, for: Self.loopbackURL)
 
-        #expect(store.credential(for: address) == saved)
-        #expect(store.credential(for: Self.serverURL + "?project=alpha") == nil)
-
-        let renewed = Self.credential(token: "token-2", refreshToken: "refresh-2")
-        #expect(try store.replace(saved, with: renewed, for: address))
-        let relaunched = MCPUpstreamOAuthStore(keychain: keychain)
-        #expect(relaunched.credential(for: address) == renewed)
-        #expect(relaunched.credential(for: Self.loopbackURL) == saved)
-
-        relaunched.remove(for: address)
-        #expect(!MCPUpstreamOAuthStore(keychain: keychain).isSignedIn(address))
+        #expect(!store.isSignedIn(Self.loopbackURL + "?project=alpha"))
+        store.remove(for: Self.loopbackURL + "?project=alpha")
+        #expect(store.credential(for: Self.loopbackURL) == saved)
     }
 
     /// A service may refuse with status 200 and repeat what it was sent. That

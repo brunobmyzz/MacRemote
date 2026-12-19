@@ -2339,6 +2339,7 @@ final class AppModel {
         clearAllNew: Bool
     ) -> [LocalMCPServerCandidate] {
         let seen = mcpScanCache?.hashedSeenBridgeIdentities ?? []
+        let imported = ImportedMCPFamilies(tools: tools)
         return candidates.map { candidate in
             var copy = candidate
             if clearAllNew {
@@ -2350,10 +2351,12 @@ final class AppModel {
             }
             // A quiet rescan reads only the configs. A server on another
             // computer isn't asked again when its page opens, so what it last
-            // said about its sign-in still has to show there.
+            // said about its sign-in still has to show there. One with no
+            // tools yet is asked again, so an old error goes.
             if !clearAllNew, copy.remoteHost != nil,
                let listed = localMCPScanState.candidate(id: copy.id),
-               listed.canonicalRuntimeIdentity == copy.canonicalRuntimeIdentity {
+               listed.canonicalRuntimeIdentity == copy.canonicalRuntimeIdentity,
+               listed.needsSignIn || imported.family(of: copy) != nil {
                 copy.needsSignIn = listed.needsSignIn
                 copy.probeError = listed.probeError
             }

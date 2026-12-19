@@ -134,23 +134,19 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
     /// "https://host". A query does: services use it to choose the project or
     /// the access a sign-in covers.
     static func account(for serverURL: String) -> String {
-        account(for: serverURL, rootPath: "", keepsQuery: true)
+        account(for: serverURL, rootPath: "")
     }
 
     /// The name versions up to 1.6 gave this address: they kept a "/" that
-    /// was the whole path, and left out the query. Nil when it has the same
-    /// name now. They signed in only to servers on this Mac, so a query is
-    /// left out only there: anywhere else it says what a sign-in covers.
+    /// was the whole path. Nil when it has the same name now. They also left
+    /// out the query, but that name belongs to the address without one, whose
+    /// sign-in another server must not use or end.
     private static func formerAccount(for serverURL: String) -> String? {
-        let former = account(
-            for: serverURL,
-            rootPath: "/",
-            keepsQuery: !LocalMCPScanner.isLoopbackMCPURL(serverURL)
-        )
+        let former = account(for: serverURL, rootPath: "/")
         return former == account(for: serverURL) ? nil : former
     }
 
-    private static func account(for serverURL: String, rootPath: String, keepsQuery: Bool) -> String {
+    private static func account(for serverURL: String, rootPath: String) -> String {
         let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: trimmed) else {
             return trimmed
@@ -158,9 +154,6 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
         components.scheme = components.scheme?.lowercased()
         components.host = components.host?.lowercased()
         components.fragment = nil
-        if !keepsQuery {
-            components.query = nil
-        }
         var path = components.path
         while path.hasSuffix("/") {
             path.removeLast()
@@ -184,8 +177,7 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
     private func write(_ credential: MCPUpstreamOAuthCredential, for serverURL: String) throws {
         let data = try JSONEncoder().encode(credential)
         try keychain.write(String(decoding: data, as: UTF8.self), account: Self.account(for: serverURL))
-        // A name without the query may also be the one another server uses.
-        if let former = Self.formerAccount(for: serverURL), URLComponents(string: serverURL)?.query == nil {
+        if let former = Self.formerAccount(for: serverURL) {
             keychain.delete(account: former)
         }
     }
@@ -767,20 +759,23 @@ struct MCPUpstreamOAuthClient: Sendable {
     }
 
     /// A usable access token for this server, refreshing an expired one when
-    /// the server allows it. Nil means the owner has to sign in; a sign-in the
-    /// server refused to renew is forgotten, so the Tools page asks for a new
-    /// one. Throws when the token expired and the server or the network
+    /// the server allows it. Nil means the owner has to sign in; an expired
+    /// sign-in that can't be renewed is forgotten, so the Tools page asks for
+    /// a new one. Throws when the token expired and the server or the network
     /// couldn't answer: the sign-in is still good, so the owner must not be
     /// told to repeat it.
     func accessToken(for serverURL: String) async throws -> String? {
         guard let credential = store.credential(for: serverURL) else { return nil }
         guard credential.isExpired() else { return credential.accessToken }
         do {
-            return try await refresh(serverURL: serverURL)?.accessToken
+            if let renewed = try await refresh(serverURL: serverURL) {
+                return renewed.accessToken
+            }
         } catch MCPUpstreamOAuthError.tokenExchangeFailed, MCPUpstreamOAuthError.insecureEndpoint {
-            _ = store.remove(credential, for: serverURL)
-            return nil
+            // Fall through: this sign-in cannot be renewed.
         }
+        _ = store.remove(credential, for: serverURL)
+        return nil
     }
 
     /// True when MacRemote holds its own sign-in for this server.
@@ -956,14 +951,11 @@ struct MCPUpstreamOAuthClient: Sendable {
             data = MCPHTTPResponseBody.hiding(secrets + secrets.map(Self.formValue), in: data)
             object = parsed()
         }
-        // RFC 6749 §5.2 refuses a token with 400 or 401. Any other failure (a
-        // server in trouble, a firewall, "slow down") says nothing about the
-        // token, so it must not read as the server refusing it.
-        guard (200..<300).contains(status) || status == 400 || status == 401 else {
-            throw MCPUpstreamOAuthError.serverUnavailable("HTTP \(status).")
-        }
         guard (200..<300).contains(status) else {
             let error = object["error"] as? String
+            guard Self.isRefusal(status: status, error: error, hasAnswer: data.isEmpty || !object.isEmpty) else {
+                throw MCPUpstreamOAuthError.serverUnavailable("HTTP \(status).")
+            }
             let description = object["error_description"] as? String
             throw MCPUpstreamOAuthError.tokenExchangeFailed(
                 [error, description].compactMap { $0 }.joined(separator: ": ").isEmpty
@@ -974,6 +966,19 @@ struct MCPUpstreamOAuthClient: Sendable {
         return object
     }
 
+    /// RFC 6749 §5.2 refuses a token with 400 or 401 and the error's name.
+    /// Some services use another status with the same name. Any other failure
+    /// (a server in trouble, a firewall's page, "slow down") says nothing
+    /// about the token, so it must not read as the server refusing it.
+    /// `hasAnswer` is false for a body that isn't a JSON object.
+    private static func isRefusal(status: Int, error: String?, hasAnswer: Bool) -> Bool {
+        guard status < 500, status != 429, !temporaryErrors.contains(error ?? "") else { return false }
+        return ["invalid_grant", "invalid_client", "unauthorized_client"].contains(error ?? "")
+            || (status == 400 || status == 401) && hasAnswer
+    }
+
+    private static let temporaryErrors: Set = ["temporarily_unavailable", "server_error", "slow_down", "ratelimited"]
+
     private static func credential(
         from token: [String: Any],
         metadata: MCPUpstreamOAuthServerMetadata,
@@ -982,9 +987,9 @@ struct MCPUpstreamOAuthClient: Sendable {
     ) throws -> MCPUpstreamOAuthCredential {
         guard let accessToken = token["access_token"] as? String, !accessToken.isEmpty else {
             // Some services, GitHub and Slack among them, refuse with status
-            // 200 and an error. A reply with neither says nothing about the
-            // sign-in, so it must not read as a refusal.
-            if let error = token["error"] as? String {
+            // 200 and an error. Any other reply says nothing about the sign-in,
+            // so it must not read as a refusal.
+            if let error = token["error"] as? String, !temporaryErrors.contains(error) {
                 throw MCPUpstreamOAuthError.tokenExchangeFailed(
                     [error, token["error_description"] as? String].compactMap { $0 }.joined(separator: ": ")
                 )

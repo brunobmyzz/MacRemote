@@ -531,8 +531,8 @@ struct RemoteMCPAppModelTests {
         #expect(model.logs.count { $0.message.contains("refused a tool call") } == 1)
     }
 
-    @Test("A tool call that finds the sign-in ended shows Sign-in Required, not Signed in")
-    func endedSignInShowsOnThePage() async throws {
+    @Test("A tool call that finds the sign-in ended shows Sign-in Required, not Signed in", arguments: [true, false])
+    func endedSignInShowsOnThePage(hasRefreshToken: Bool) async throws {
         let context = try RemoteContext()
         defer { context.tearDown() }
         let model = context.model
@@ -542,6 +542,9 @@ struct RemoteMCPAppModelTests {
         let origin = "http://127.0.0.1:\(local.port)"
         var signIn = service.signIn(expiresIn: 3600)
         signIn.tokenEndpoint = "\(origin)/token"
+        if !hasRefreshToken {
+            signIn.refreshToken = nil
+        }
         try context.signIns.save(signIn, for: "\(origin)/mcp")
         let candidate = try await context.add(url: "\(origin)/mcp")
         #expect(context.toolIDs == ["notes_create", "notes_search"])
@@ -554,7 +557,7 @@ struct RemoteMCPAppModelTests {
 
         #expect(await eventually { model.localMCPScanState.candidate(id: candidate.id)?.needsSignIn == true })
         #expect(model.signInState(of: candidate) == .none)
-        #expect(local.requests.count { $0.path == "/token" } == 1)
+        #expect(local.requests.count { $0.path == "/token" } == (hasRefreshToken ? 1 : 0))
     }
 
     // MARK: Keep Sign-Ins Fresh

@@ -13,3 +13,4 @@ to match. See "Docs describe the latest release" in AGENTS.md.
 - The File Transfer tools can no longer reach `~/Library/Caches`, `~/Library/Cookies`, and `~/Library/HTTPStorages`, where macOS keeps apps' network data, sign-ins included.
 - MacRemote no longer follows a redirect from an MCP server to another host, and hides its own sign-in if a server repeats it in an error message.
 - Deeply nested JSON can no longer make MacRemote quit. In earlier versions, anyone who knew your public link could do that with one small request.
+- Before you go back to 1.6, remove any MCP server that uses an API key. Version 1.6 can't read its tools, so it won't let you add, edit, or remove any tool.

@@ -89,6 +89,23 @@ struct PrivateNetworkSessionTests {
         #expect(String(decoding: data, as: UTF8.self) == #"{"error":"[hidden] at /mcp?api_key=[hidden] for automation"}"#)
     }
 
+    /// A project's name or ID in the address looks like a key. It is hidden in
+    /// a refusal, but a good reply needs it: a link, an ID for the next call,
+    /// the address of the sign-in service.
+    @Test(arguments: [
+        (200, #"{"result":"composable-architecture-docs"}"#, false),
+        (200, #"{"error":"composable-architecture-docs"}"#, true),
+        (200, #"{"result":{"isError":true,"content":"composable-architecture-docs"}}"#, true),
+        (404, #"{"result":"composable-architecture-docs"}"#, true),
+    ])
+    func hidesAPartOfTheAddressOnlyInARefusal(status: Int, body: String, isHidden: Bool) async throws {
+        let server = try LoopbackHTTPServer { _ in .init(status: status, body: body) }
+        let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/composable-architecture-docs/mcp"))
+        let (data, _) = try await MCPHTTPResponseBody.data(for: URLRequest(url: url), session: PrivateNetworkSession.shared)
+        let expected = isHidden ? body.replacing("composable-architecture-docs", with: "[hidden]") : body
+        #expect(String(decoding: data, as: UTF8.self) == expected)
+    }
+
     @Test func fileTransferNeverReachesNetworkCachesOrCookies() throws {
         let home = FileManager.default.temporaryDirectory.appending(path: "home-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
