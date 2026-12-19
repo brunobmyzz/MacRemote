@@ -59,6 +59,13 @@ private struct GeneralSettingsPane: View {
             ResultCardsSettingsSection()
             StartupSettingsSection()
 
+            Section("MCP Servers") {
+                Toggle(isOn: $appModel.keepSignInsFresh) {
+                    Text("Keep Sign-Ins Fresh")
+                    Text("MacRemote renews your MCP servers' sign-ins in the background before they expire, with no browser. Some services still ask you to sign in again after a fixed time.")
+                }
+            }
+
             Section("App Behavior") {
                 Toggle("Show menu bar icon", isOn: $appModel.isMenuBarExtraEnabled)
                     .disabled(!appModel.isDockIconEnabled)

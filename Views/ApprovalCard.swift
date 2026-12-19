@@ -229,9 +229,11 @@ struct ApprovalCard: View {
         let isUncheckedReadOnly = request.isFlexibleCommand && request.capability == .readOnly
         return Text(isUncheckedReadOnly
             ? "Flexible Command — it runs with exactly the arguments below"
-            : Self.capabilitySentence(request.capability))
+            : Self.capabilitySentence(request.capability, remoteHost: request.remoteHost))
             .font(TypeRamp.rowDetail)
             .foregroundStyle(isUncheckedReadOnly ? Color.orange : request.capability.chipTint)
+            // Never cut short: a long address must not hide where a call goes.
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func argumentSection(for request: ToolCallApprovalRequest) -> some View {
@@ -440,8 +442,16 @@ struct ApprovalCard: View {
     }
 
     /// One severity scale everywhere: Read-only green · Write orange · Destructive red.
-    static func capabilitySentence(_ capability: ToolCapability) -> String {
-        switch capability {
+    /// A tool on another computer names where it acts (SPEC D103).
+    nonisolated static func capabilitySentence(_ capability: ToolCapability, remoteHost: String?) -> String {
+        if let remoteHost {
+            return switch capability {
+            case .readOnly: "Read-only — this only reads data at \(remoteHost)"
+            case .write: "Write — this can change data at \(remoteHost)"
+            case .destructive: "Destructive — this can delete data at \(remoteHost)"
+            }
+        }
+        return switch capability {
         case .readOnly: "Read-only — this only reads data on your Mac"
         case .write: "Write — this can change files on your Mac"
         case .destructive: "Destructive — this can delete files on your Mac"

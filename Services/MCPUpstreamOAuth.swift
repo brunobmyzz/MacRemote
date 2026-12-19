@@ -28,23 +28,23 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
         case .signInRequired(let name):
             "Sign in to \(name) in MacRemote › Tools to use its tools."
         case .notSupported(let name):
-            "\(name) doesn't offer a sign-in MacRemote can complete: it published no OAuth metadata."
+            "\(name) doesn't offer a sign-in MacRemote can use."
         case .insecureEndpoint(let endpoint):
             LocalMCPScanner.isLoopbackMCPURL(endpoint)
                 ? "Sign-in refused: the server sent MacRemote to \(endpoint), an address on this Mac."
                 : "Sign-in refused: \(endpoint) isn't an HTTPS address."
         case .invalidMetadata(let detail):
-            "The server's sign-in metadata is incomplete: \(detail)"
+            "MacRemote can't use this server's sign-in. Technical detail: \(detail)"
         case .registrationFailed(let detail):
-            "The server refused MacRemote's registration: \(detail)"
+            "This service doesn't accept MacRemote as an app. Enter an API key, or an app you register with it, in Sign-In Options… Technical detail: \(detail)"
         case .needsOwnClient:
-            "This service doesn't let apps register themselves. Register one with the service, then enter its client ID in Sign-In Options…"
+            "This service accepts only apps registered with it. Enter an API key, or an app you register with it, in Sign-In Options…"
         case .authorizationDenied(let detail):
             "The sign-in was not approved: \(detail)"
         case .stateMismatch:
             "The sign-in reply didn't match MacRemote's request, so it was ignored."
         case .tokenExchangeFailed(let detail):
-            "The server didn't issue a token: \(detail)"
+            "The server didn't finish the sign-in: \(detail)"
         case .serverUnavailable(let detail):
             "The server couldn't answer the sign-in right now: \(detail) Try again later."
         case .timedOut(let name):

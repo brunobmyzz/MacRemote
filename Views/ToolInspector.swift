@@ -300,7 +300,7 @@ struct ToolInspector: View {
     private func footer(for tool: ToolDefinition) -> some View {
         HStack(spacing: Space.s2) {
             Button("Test Tool", systemImage: "play.circle") { onTest(tool) }
-                .help("Run this tool on this Mac and see the result")
+                .help("Run this tool now and see the result")
             Button("Duplicate", systemImage: "plus.square.on.square") { onDuplicate(tool) }
                 .disabled(tool.isMCPBridge)
                 .help(tool.isMCPBridge ? "Imported tools can't be duplicated" : "Create an editable copy")
@@ -424,6 +424,12 @@ private struct ToolOverviewTab: View {
                 }
                 .padding(Space.s2)
                 .background(.quaternary.opacity(0.4), in: AppShape.mono)
+                if let host = tool.mcpBridgeRemoteHost {
+                    Text("Runs at \(host), not on this Mac. What an app fills in is sent there.")
+                        .font(TypeRamp.truthNote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -1377,7 +1383,7 @@ struct ToolTestSheet: View {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text("Test \(tool.name)")
                     .font(TypeRamp.cardTitle)
-                Text("Runs on this Mac right now — no app is involved.")
+                Text("Runs \(tool.mcpBridgeRemoteHost.map { "at \($0)" } ?? "on this Mac") right now — no app is involved.")
                     .font(TypeRamp.rowDetail)
                     .foregroundStyle(.secondary)
             }

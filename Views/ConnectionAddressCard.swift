@@ -242,7 +242,7 @@ struct ConnectionAddressCard: View {
             .popover(isPresented: $isShowingTokenRequirements, arrowEdge: .bottom) {
                 tokenRequirementsPopover
             }
-            CloudflareAPITokenField(text: $appModel.cloudflareDraft.apiToken)
+            SecretField(label: "API Token", text: $appModel.cloudflareDraft.apiToken, prompt: "Paste API token")
                 .frame(maxWidth: 280, alignment: .leading)
 
             Text("2. Load your domains")
@@ -477,51 +477,6 @@ struct ConnectionAddressCard: View {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(string, forType: .string)
-    }
-}
-
-/// Cloudflare tokens are opaque API credentials, not website passwords. On
-/// macOS 27, focusing SwiftUI's `SecureField` can start password AutoFill's
-/// recursive key-view search and wedge the main thread in a large hosting view.
-/// Keep the value masked while opting this field out of text completion and
-/// password classification at the AppKit layer.
-private struct CloudflareAPITokenField: NSViewRepresentable {
-    @Binding var text: String
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text)
-    }
-
-    func makeNSView(context: Context) -> NSSecureTextField {
-        let field = NSSecureTextField()
-        field.placeholderString = "Paste API token"
-        field.bezelStyle = .roundedBezel
-        field.isAutomaticTextCompletionEnabled = false
-        field.contentType = nil
-        field.allowsWritingTools = false
-        field.delegate = context.coordinator
-        field.setAccessibilityLabel("API Token")
-        return field
-    }
-
-    func updateNSView(_ field: NSSecureTextField, context: Context) {
-        context.coordinator.text = $text
-        if field.stringValue != text {
-            field.stringValue = text
-        }
-    }
-
-    final class Coordinator: NSObject, NSTextFieldDelegate {
-        var text: Binding<String>
-
-        init(text: Binding<String>) {
-            self.text = text
-        }
-
-        func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSSecureTextField else { return }
-            text.wrappedValue = field.stringValue
-        }
     }
 }
 

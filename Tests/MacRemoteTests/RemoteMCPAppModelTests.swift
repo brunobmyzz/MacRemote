@@ -297,8 +297,11 @@ struct RemoteMCPAppModelTests {
         context.model.signInToMCPServer(candidateID: candidate.id)
         #expect(await eventually { context.model.mcpSignInServerID == nil })
 
-        #expect(context.model.mcpSignInNeedsOwnApp)
-        #expect(context.model.mcpSignInErrorMessage == MCPUpstreamOAuthError.needsOwnClient.localizedDescription)
+        // The server's page puts the Sign-In Options… button beside a message
+        // that names it.
+        let message = try #require(context.model.mcpSignInErrorMessage)
+        #expect(message == MCPUpstreamOAuthError.needsOwnClient.localizedDescription)
+        #expect(ServerProblemNote.namesSignInOptions(message))
     }
 
     @Test("Signing out works offline and keeps the tools, and Refresh then asks for a sign-in, not the server")
@@ -345,6 +348,7 @@ struct RemoteMCPAppModelTests {
         var options = model.mcpServerSignInOptions(candidateID: candidate.id)
         #expect(options == MCPServerSignInOptions())
         options.method = .apiKey
+        #expect(options.problem == .apiKeyMissing)
         #expect(model.changeMCPServerSignInOptions(candidateID: candidate.id, to: options) == "Enter the API key.")
         #expect(context.signIns.isSignedIn(url))
         options.apiKey = "key-1"
@@ -359,6 +363,7 @@ struct RemoteMCPAppModelTests {
         await context.settle()
         options = model.mcpServerSignInOptions(candidateID: candidate.id)
         #expect(options.method == .apiKey && options.hasSavedAPIKey && options.apiKey.isEmpty)
+        #expect(options.problem == nil)
         options.apiKeyHeader = "X-API-Key"
         options.apiKeyPrefix = ""
         context.service.update { $0.key = (header: "x-api-key", value: "key-1") }

@@ -204,7 +204,7 @@ struct ApprovalWindowView: View {
             parts.append("\(request.clientName) wants to connect to this Mac.")
         case .toolCall(let request):
             parts.append("\(appModel.appDisplayName(for: interrupt) ?? "An app") wants to run \(request.toolName).")
-            parts.append("\(ApprovalCard.capabilitySentence(request.capability)).")
+            parts.append("\(ApprovalCard.capabilitySentence(request.capability, remoteHost: request.remoteHost)).")
         }
         let remaining = max(0, ApprovalCard.endDate(for: interrupt).timeIntervalSinceNow)
         parts.append("Expires in \(CountdownRing<AnyView>.remainingDescription(remaining)).")

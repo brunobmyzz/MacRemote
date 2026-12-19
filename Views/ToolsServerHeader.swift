@@ -42,6 +42,9 @@ struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: V
 
             notes
         }
+        // Without this a page with no notes floats to the middle once its
+        // verbs drop under the identity.
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Space.s5)
         .padding(.top, Space.s5)
         .padding(.bottom, Space.s2)
@@ -82,8 +85,7 @@ struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: V
 
 /// The page of one imported MCP server: identity, status, and every verb
 /// that used to sit on the group row (Sign In, Refresh, sharing), plus
-/// inline progress and errors. Sign Out and Remove Server… sit in its More
-/// menu.
+/// inline progress and errors. The other verbs sit in its More menu.
 struct ImportedServerHeader: View {
     @Environment(AppModel.self) private var appModel
 
@@ -91,10 +93,12 @@ struct ImportedServerHeader: View {
     /// The server's tools, for its apps button.
     let tools: [ToolDefinition]
     let status: MCPServerStatus
-    let error: String?
+    let errors: [String]
     let onSharingResult: ([String: String]) -> Void
     let signInAction: () -> Void
     let refreshAction: () -> Void
+    /// Set only for an address MacRemote's own list declares (D103).
+    let optionsAction: (() -> Void)?
     /// Set only for a server MacRemote's own list declares (D94).
     let removeAction: (() -> Void)?
 
@@ -119,6 +123,9 @@ struct ImportedServerHeader: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let remoteNote {
+                FormNote(remoteNote)
+            }
         } actions: {
             if status.kind == .needsSignIn, server.candidate != nil {
                 Button("Sign In…", systemImage: "person.crop.circle.badge.checkmark", action: signInAction)
@@ -137,48 +144,47 @@ struct ImportedServerHeader: View {
 
             ToolSharingButton(name: server.name, tools: tools, onResult: onSharingResult)
 
-            if let candidate = server.candidate, status.kind == .signedIn || removeAction != nil {
-                Menu {
-                    if status.kind == .signedIn {
-                        Button("Sign Out", role: .destructive) {
-                            appModel.signOutOfMCPServer(candidateID: candidate.id)
-                        }
-                    }
-                    if let removeAction {
-                        Button("Remove Server…", role: .destructive, action: removeAction)
-                            .disabled(!appModel.canRemoveAddedMCPServer(candidate))
-                    }
-                } label: {
-                    Label("More", systemImage: "ellipsis.circle")
-                }
-                .labelStyle(.iconOnly)
-                .fixedSize()
-                .help(removeAction == nil ? "Sign out of \(server.name)" : "More actions for \(server.name)")
+            if let candidate = server.candidate {
+                ServerMoreMenu(
+                    candidate: candidate,
+                    serverName: server.name,
+                    status: status,
+                    signInAction: signInAction,
+                    optionsAction: optionsAction,
+                    removeAction: removeAction
+                )
             }
         } notes: {
-            ServerStatusNotes(status: status, serverName: server.name)
-
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(TypeRamp.rowDetail)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
+            ServerStatusNotes(status: status, serverName: server.name, optionsAction: optionsAction)
+            ForEach(errors, id: \.self) { error in
+                ServerProblemNote(text: error, tint: .red, optionsAction: optionsAction)
             }
         }
     }
 
-    /// Where the server comes from and whether MacRemote is signed in to
-    /// it are plain facts, so they sit here instead of in chips.
+    /// Where the server comes from and how MacRemote gets in to it are plain
+    /// facts, so they sit here instead of in chips.
     private var subtitle: String {
         var parts: [String] = []
         if let candidate = server.candidate {
             parts.append("From \(ToolsView.sourceTitle(candidate.source))")
-        }
-        if status.kind == .signedIn {
-            parts.append("Signed in")
+            parts += appModel.signInState(of: candidate).subtitle.map { [$0] } ?? []
         }
         parts.append("\(server.sharedCount) of \(server.totalCount) shared")
         return parts.joined(separator: " · ")
+    }
+
+    /// Where the tools of a server on another computer run, what sharing they
+    /// start with, and when the server last listed them (D103).
+    private var remoteNote: String? {
+        guard let host = server.serverURL.flatMap(LocalMCPScanner.remoteHost(of:)) else { return nil }
+        let sharing = server.sharedCount == 0
+            ? "No app gets one until you share it."
+            : "New ones start Not Shared."
+        let lastCheck = server.candidate.flatMap(appModel.lastToolCheck(of:)).map {
+            " Last checked \($0.formatted(date: .abbreviated, time: .shortened))."
+        }
+        return "These tools run at \(host), not on this Mac. \(sharing)\(lastCheck ?? "")"
     }
 }
 
@@ -188,9 +194,11 @@ struct CandidateServerHeader: View {
 
     let candidate: LocalMCPServerCandidate
     let status: MCPServerStatus
-    let importError: String?
+    let errors: [String]
     let signInAction: () -> Void
     let importAction: () -> Void
+    /// Set only for an address MacRemote's own list declares (D103).
+    let optionsAction: (() -> Void)?
     /// Set only for a server MacRemote's own list declares (D94).
     let removeAction: (() -> Void)?
 
@@ -217,6 +225,9 @@ struct CandidateServerHeader: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let host = candidate.remoteHost, candidate.bridgeable {
+                FormNote("This server runs at \(host), not on this Mac. Its tools start Not Shared.")
+            }
         } actions: {
             if status.kind == .needsSignIn {
                 Button("Sign In…", systemImage: "person.crop.circle.badge.checkmark", action: signInAction)
@@ -230,42 +241,132 @@ struct CandidateServerHeader: View {
                     .help("Import this server's tools so apps can use them through MacRemote")
             }
 
-            if let removeAction {
-                Menu {
-                    Button("Remove Server…", role: .destructive, action: removeAction)
-                        .disabled(!appModel.canRemoveAddedMCPServer(candidate))
-                } label: {
-                    Label("More", systemImage: "ellipsis.circle")
-                }
-                .labelStyle(.iconOnly)
-                .fixedSize()
-                .help("More actions for \(candidate.displayName)")
-            }
+            ServerMoreMenu(
+                candidate: candidate,
+                serverName: candidate.displayName,
+                status: status,
+                signInAction: signInAction,
+                optionsAction: optionsAction,
+                removeAction: removeAction
+            )
         } notes: {
-            ServerStatusNotes(status: status, serverName: candidate.displayName)
-
-            if let importError {
-                Label(importError, systemImage: "exclamationmark.triangle.fill")
-                    .font(TypeRamp.rowDetail)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
+            ServerStatusNotes(status: status, serverName: candidate.displayName, optionsAction: optionsAction)
+            ForEach(errors, id: \.self) { error in
+                ServerProblemNote(text: error, tint: .red, optionsAction: optionsAction)
             }
         }
     }
 
     private var subtitle: String {
-        let source = "From \(ToolsView.sourceTitle(candidate.source))"
+        var parts = ["From \(ToolsView.sourceTitle(candidate.source))"]
+        parts += appModel.signInState(of: candidate).subtitle.map { [$0] } ?? []
         if let tools = candidate.probe?.tools, !tools.isEmpty {
-            return "\(source) · \(counted(tools.count, "tool")) found · not imported"
+            parts.append("\(counted(tools.count, "tool")) found")
         }
-        return "\(source) · not imported"
+        parts.append("not imported")
+        return parts.joined(separator: " · ")
+    }
+}
+
+extension MCPServerSignInState {
+    /// How MacRemote gets in to the server, for the count line of its page.
+    var subtitle: String? {
+        switch self {
+        case .none: nil
+        case .signedIn(renewsAutomatically: true): "Signed in · renews automatically"
+        case .signedIn(renewsAutomatically: false): "Signed in"
+        case .apiKeySaved: "API key saved"
+        case .apiKeyMissing: "API key missing"
+        }
+    }
+}
+
+/// The More menu of both server pages. Each verb shows only where it works.
+private struct ServerMoreMenu: View {
+    @Environment(AppModel.self) private var appModel
+
+    let candidate: LocalMCPServerCandidate
+    let serverName: String
+    let status: MCPServerStatus
+    let signInAction: () -> Void
+    let optionsAction: (() -> Void)?
+    let removeAction: (() -> Void)?
+
+    var body: some View {
+        if offersSignIn || isSignedIn || optionsAction != nil || removeAction != nil {
+            Menu {
+                if offersSignIn {
+                    Button("Sign In…", action: signInAction)
+                        .disabled(appModel.mcpSignInServerID != nil)
+                }
+                if let optionsAction {
+                    Button("Sign-In Options…", action: optionsAction)
+                }
+                if isSignedIn {
+                    Button("Sign Out", role: .destructive) {
+                        appModel.signOutOfMCPServer(candidateID: candidate.id)
+                    }
+                }
+                if let removeAction {
+                    Button("Remove Server…", role: .destructive, action: removeAction)
+                        .disabled(!appModel.canRemoveAddedMCPServer(candidate))
+                }
+            } label: {
+                // The word stays in view: macOS 27 leaves a menu that shows
+                // only an icon out of accessibility, so VoiceOver can't reach it.
+                Label("More", systemImage: "ellipsis.circle")
+            }
+            .fixedSize()
+            .help("More actions for \(serverName)")
+        }
+    }
+
+    private var isSignedIn: Bool {
+        if case .signedIn = appModel.signInState(of: candidate) { return true }
+        return false
+    }
+
+    /// Some servers list their tools without a sign-in and ask for one only
+    /// when a tool runs (Google), or list more with one (Hugging Face), so a
+    /// server on another computer can always be signed in to (D103). One that
+    /// asked for it has the button on its page instead.
+    private var offersSignIn: Bool {
+        candidate.remoteHost != nil && candidate.bridgeable
+            && !candidate.usesSavedAPIKey && !isSignedIn
+            && status.kind != .needsSignIn && status.kind != .signingIn
+    }
+}
+
+/// What went wrong with a server, on its page. A sentence that sends the
+/// owner to Sign-In Options… has that button under it.
+struct ServerProblemNote: View {
+    let text: String
+    let tint: Color
+    let optionsAction: (() -> Void)?
+
+    static func namesSignInOptions(_ text: String) -> Bool {
+        text.contains("Sign-In Options…")
+    }
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(TypeRamp.rowDetail)
+            .foregroundStyle(tint)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+        if let optionsAction, Self.namesSignInOptions(text) {
+            Button("Sign-In Options…", action: optionsAction)
+        }
     }
 }
 
 /// Progress and status sentences shared by both server pages.
 struct ServerStatusNotes: View {
+    @Environment(AppModel.self) private var appModel
+
     let status: MCPServerStatus
     let serverName: String
+    let optionsAction: (() -> Void)?
 
     /// The Sign In… button's help: what happens when you click it.
     static func signInHelp(serverName: String) -> String {
@@ -281,6 +382,8 @@ struct ServerStatusNotes: View {
                 Text("Waiting for your approval in \(serverName)…")
                     .font(TypeRamp.rowDetail)
                     .foregroundStyle(.secondary)
+                Button("Cancel") { appModel.cancelMCPSignIn() }
+                    .controlSize(.small)
             }
         case .importing:
             HStack(spacing: Space.s2) {
@@ -306,11 +409,15 @@ struct ServerStatusNotes: View {
                     .font(TypeRamp.rowDetail)
                     .foregroundStyle(.secondary)
             }
-        case .checkFailed, .viewOnly:
+        case .checkFailed:
             if let detail = status.detail {
-                Label(detail, systemImage: status.kind == .viewOnly ? "info.circle" : "exclamationmark.triangle.fill")
+                ServerProblemNote(text: detail, tint: .orange, optionsAction: optionsAction)
+            }
+        case .viewOnly:
+            if let detail = status.detail {
+                Label(detail, systemImage: "info.circle")
                     .font(TypeRamp.rowDetail)
-                    .foregroundStyle(status.kind == .viewOnly ? Color.secondary : Color.orange)
+                    .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
         case .signedIn, .ready, .unknown:

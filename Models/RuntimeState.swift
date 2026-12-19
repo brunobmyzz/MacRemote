@@ -482,6 +482,9 @@ struct ToolCallApprovalRequest: Identifiable, Hashable, Sendable {
     /// True for a tool that passes any arguments through to its program. Its
     /// capability label then describes intent only, and the card says so.
     let isFlexibleCommand: Bool
+    /// Where the call goes when the tool's server is not on this Mac, read
+    /// from its address (`ToolDefinition.mcpBridgeRemoteHost`).
+    let remoteHost: String?
     let arguments: [ToolCallApprovalArgument]
     let createdAt: Date
     var state: State
@@ -497,6 +500,7 @@ struct ToolCallApprovalRequest: Identifiable, Hashable, Sendable {
         capability: ToolCapability,
         approvalPolicy: ToolApprovalPolicy = .standard,
         isFlexibleCommand: Bool = false,
+        remoteHost: String? = nil,
         arguments: [ToolCallApprovalArgument] = [],
         createdAt: Date,
         state: State
@@ -511,6 +515,7 @@ struct ToolCallApprovalRequest: Identifiable, Hashable, Sendable {
         self.capability = capability
         self.approvalPolicy = approvalPolicy
         self.isFlexibleCommand = isFlexibleCommand
+        self.remoteHost = remoteHost
         self.arguments = arguments
         self.createdAt = createdAt
         self.state = state

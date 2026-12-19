@@ -275,11 +275,21 @@ private struct ServerRemovalRequest: Identifiable {
     let serverName: String
     /// Its imported tools, 0 when it was never imported.
     let toolCount: Int
+    /// A server on another computer, which only MacRemote's list has (D103).
+    let isRemote: Bool
 
     var id: String { candidateID }
 
     var message: String {
         let leaves = "It leaves MacRemote's server list."
+        if isRemote {
+            let tools = switch toolCount {
+            case 0: ""
+            case 1: " Its tool and that tool's Always Allow settings are removed."
+            default: " Its \(toolCount) tools and their Always Allow settings are removed."
+            }
+            return leaves + tools + " MacRemote signs out, and deletes the API key or app you saved for it."
+        }
         switch toolCount {
         case 0: return leaves
         case 1: return leaves + " Unless another app lists it too, its tool and that tool's Always Allow settings are removed."
@@ -320,6 +330,11 @@ struct ToolsView: View {
     @State private var lastImportServerID: String?
     @State private var lastImportServerIdentity: String?
     @State private var lastSignInServerID: String?
+    @State private var signInOptionsRequest: MCPServerSignInOptionsSheet.Request?
+    /// The page the owner last signed in from or changed the sign-in options
+    /// on, and its server. Either can give an imported server a new identity,
+    /// and the page follows it there.
+    @State private var signInPage: (source: ToolsSource, candidateID: String)?
     @State private var expandAll = DetailsExpandAll()
     @State private var inspectorTabRequest: ToolInspectorTab?
     @State private var missingExecutableToolIDs: Set<String> = []
@@ -374,6 +389,11 @@ struct ToolsView: View {
             .sheet(isPresented: $isAddingMCPServer) {
                 AddMCPServerSheet()
             }
+            .sheet(item: $signInOptionsRequest) { request in
+                MCPServerSignInOptionsSheet(request: request) {
+                    signInPage = (source, request.candidateID)
+                }
+            }
     }
 
     private var toolsDialogs: some View {
@@ -406,7 +426,7 @@ struct ToolsView: View {
             ) { request in
                 Button("Refresh Tools") { performRefresh(request) }
             } message: { request in
-                Text("Refreshing updates this server's \(counted(request.toolCount, "tool")). Unchanged tools keep Always Allow; changed or removed tools ask again.")
+                Text("Refreshing updates this server's \(counted(request.toolCount, "tool")) and removes any it no longer lists. Unchanged tools keep Always Allow; changed tools ask again.")
             }
             .confirmationDialog(
                 "Remove “\(serverPendingRemoval?.serverName ?? "")”?",
@@ -602,13 +622,13 @@ struct ToolsView: View {
             ) {
                 EmptyView()
             } detail: {
-                Text("Find the MCP servers your Mac's AI apps already use, or add one here, and share their tools through MacRemote.")
+                Text("Find the MCP servers your Mac's AI apps already use, or add one, such as Notion's or GitHub's, and share their tools through MacRemote.")
                     .font(TypeRamp.rowDetail)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } actions: {
                 Button("Add MCP Server…", systemImage: "plus") { isAddingMCPServer = true }
-                    .help("Add a server that runs on this Mac, by its command or address")
+                    .help("Add a server by its address, or by the command that starts it on this Mac")
                 // The scan progress row below the header spins while this
                 // is off.
                 Button(
@@ -628,10 +648,7 @@ struct ToolsView: View {
                     server: family.header,
                     tools: family.tools,
                     status: status(for: family.header),
-                    error: rowErrors["server.\(identity)"]
-                        ?? family.header.candidate.flatMap { rowErrors["remove.\($0.id)"] }
-                        ?? importError(for: family.header.candidate?.id)
-                        ?? signInError(for: family.header.candidate?.id),
+                    errors: ([rowErrors["server.\(identity)"]] + serverErrors(for: family.header.candidate)).compactMap(\.self),
                     onSharingResult: { failures in
                         recordSharingResult(failures, tools: family.tools, key: "server.\(identity)")
                     },
@@ -649,6 +666,9 @@ struct ToolsView: View {
                             )
                         }
                     },
+                    optionsAction: family.header.candidate.flatMap { candidate in
+                        optionsAction(for: candidate, serverName: family.header.name)
+                    },
                     removeAction: family.header.candidate.flatMap { candidate in
                         removeAction(for: candidate, serverName: family.header.name, toolCount: family.header.totalCount)
                     }
@@ -660,14 +680,27 @@ struct ToolsView: View {
                 CandidateServerHeader(
                     candidate: candidate,
                     status: status(for: candidate),
-                    importError: rowErrors["remove.\(candidate.id)"]
-                        ?? importError(for: candidate.id)
-                        ?? signInError(for: candidate.id),
+                    errors: serverErrors(for: candidate).compactMap(\.self),
                     signInAction: { signIn(candidateID: candidate.id) },
                     importAction: { importServer(candidate) },
+                    optionsAction: optionsAction(for: candidate, serverName: candidate.displayName),
                     removeAction: removeAction(for: candidate, serverName: candidate.displayName, toolCount: 0)
                 )
             }
+        }
+    }
+
+    /// Sign-In Options… for an address MacRemote's own list declares (D103);
+    /// nil for a command, and for a server only other apps list.
+    private func optionsAction(for candidate: LocalMCPServerCandidate, serverName: String) -> (() -> Void)? {
+        guard candidate.isInAddedServerList, candidate.transport == .http else { return nil }
+        return {
+            signInOptionsRequest = MCPServerSignInOptionsSheet.Request(
+                candidateID: candidate.id,
+                serverName: serverName,
+                address: candidate.displayEndpoint,
+                saved: appModel.mcpServerSignInOptions(candidateID: candidate.id)
+            )
         }
     }
 
@@ -683,7 +716,8 @@ struct ToolsView: View {
             serverPendingRemoval = ServerRemovalRequest(
                 candidateID: candidate.id,
                 serverName: serverName,
-                toolCount: toolCount
+                toolCount: toolCount,
+                isRemote: candidate.remoteHost != nil
             )
         }
     }
@@ -1721,6 +1755,13 @@ struct ToolsView: View {
     }
 
     private func followImportedFamily() {
+        if case .server(let identity) = source, !familyIdentities.contains(identity),
+           let signInPage, signInPage.source == source,
+           let candidate = appModel.localMCPScanState.candidate(id: signInPage.candidateID),
+           let family = ImportedMCPFamilies(tools: bridgeTools).family(of: candidate) {
+            source = .server(family)
+            return
+        }
         guard case .candidate = source,
               let identity = lastImportServerIdentity,
               familyIdentities.contains(identity) else {
@@ -1778,17 +1819,18 @@ struct ToolsView: View {
 
     private func signIn(candidateID: String) {
         lastSignInServerID = candidateID
+        signInPage = (source, candidateID)
         appModel.signInToMCPServer(candidateID: candidateID)
     }
 
-    private func importError(for candidateID: String?) -> String? {
-        guard let candidateID, candidateID == lastImportServerID else { return nil }
-        return appModel.localMCPErrorMessage
-    }
-
-    private func signInError(for candidateID: String?) -> String? {
-        guard let candidateID, candidateID == lastSignInServerID else { return nil }
-        return appModel.mcpSignInErrorMessage
+    /// Why the last removal, import, or sign-in on this server's page failed.
+    private func serverErrors(for candidate: LocalMCPServerCandidate?) -> [String?] {
+        guard let candidate else { return [] }
+        return [
+            rowErrors["remove.\(candidate.id)"],
+            candidate.id == lastImportServerID ? appModel.localMCPErrorMessage : nil,
+            candidate.id == lastSignInServerID ? appModel.mcpSignInErrorMessage : nil
+        ]
     }
 
     private func beginNewTool() {
@@ -2047,7 +2089,9 @@ private struct CandidateToolRows: View {
                     .countText()
             }
         } else {
-            Text("No tool list is available — check this server again.")
+            Text(candidate.needsSignIn
+                ? "Sign in to see this server's tools."
+                : "No tool list is available — check this server again.")
                 .font(TypeRamp.rowDetail)
                 .foregroundStyle(.secondary)
                 .selectionDisabled()

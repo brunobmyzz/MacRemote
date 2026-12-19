@@ -71,6 +71,36 @@ struct ToolCallApprovalCoordinatorTests {
         #expect(coordinator.approvalSnapshot().first?.state == .denied)
     }
 
+    /// D103: what the owner approves must say where it acts. The name comes
+    /// from the address, whatever the server calls itself.
+    @Test(arguments: [
+        ("https://mcp.example.com/mcp", "Write — this can change data at mcp.example.com"),
+        ("http://127.0.0.1:8000/mcp", "Write — this can change files on your Mac")
+    ])
+    func approvalNamesTheComputerAToolActsOn(serverURL: String, sentence: String) async throws {
+        let coordinator = ToolCallApprovalCoordinator(timeoutSeconds: 5)
+        let tool = ToolDefinition(
+            id: "notes_create",
+            name: "Notes: Create",
+            summary: "Creates a note.",
+            executablePath: "",
+            argumentPattern: [],
+            parameters: [],
+            capability: .write,
+            timeoutSeconds: 5,
+            outputByteLimit: 1024,
+            backend: .mcpHTTPBridge,
+            mcpBridge: MCPBridgeConfiguration(serverName: "Your Mac", serverURL: serverURL, toolName: "create")
+        )
+        let approvalTask = Task { try await coordinator.requestApproval(tool: tool, parameters: [:]) }
+
+        let request = try await waitForPendingApproval(in: coordinator)
+
+        #expect(ApprovalCard.capabilitySentence(request.capability, remoteHost: request.remoteHost) == sentence)
+        #expect(coordinator.deny(requestID: request.id))
+        _ = try await approvalTask.value
+    }
+
     @Test func denyAllPendingResolvesWaitingApprovals() async throws {
         let coordinator = ToolCallApprovalCoordinator(timeoutSeconds: 30)
         let tool = ToolDefinition(

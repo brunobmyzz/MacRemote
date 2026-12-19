@@ -118,7 +118,6 @@ extension AppModel {
             cancelMCPSignIn()
         }
         mcpSignInErrorMessage = nil
-        mcpSignInNeedsOwnApp = false
         if access != saved, !isListedByAnotherApp(url) {
             upstreamOAuth.signOut(serverURL: url)
         }

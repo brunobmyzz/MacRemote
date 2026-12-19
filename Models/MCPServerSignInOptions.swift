@@ -44,6 +44,19 @@ struct MCPServerSignInOptions: Equatable, Sendable {
         }
     }
 
+    /// What keeps this choice from being saved: a field that is still empty,
+    /// or one that is wrong. Nil when it can be saved.
+    var problem: AddedMCPServers.Problem? {
+        do {
+            _ = try rowAPIKeyHeader()
+            _ = try access()
+            return nil
+        } catch {
+            let problem = error as? AddedMCPServers.Problem
+            return problem == .apiKeyMissing && hasSavedAPIKey ? nil : problem
+        }
+    }
+
     /// What to keep in the Keychain for this choice; nil for nothing. Throws
     /// what is wrong with the input, in the words the sheet shows.
     func access(replacing saved: MCPServerAccess? = nil) throws -> MCPServerAccess? {

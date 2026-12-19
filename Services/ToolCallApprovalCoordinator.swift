@@ -105,6 +105,7 @@ final class ToolCallApprovalCoordinator: @unchecked Sendable {
             capability: tool.capability,
             approvalPolicy: tool.approvalPolicy,
             isFlexibleCommand: tool.isGenericCLIAdapter,
+            remoteHost: tool.mcpBridgeRemoteHost,
             // Shortest first, so a path or a mode is read before a long
             // block of content pushes it out of view.
             arguments: parameters.keys.sorted()

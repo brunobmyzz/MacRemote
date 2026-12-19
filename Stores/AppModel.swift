@@ -123,9 +123,6 @@ final class AppModel {
     /// the Tools page shows progress on exactly one row.
     var mcpSignInServerID: String?
     var mcpSignInErrorMessage: String?
-    /// The service won't register MacRemote, so signing in takes an app the
-    /// owner registers, and the error offers Sign-In Options… (SPEC D103).
-    var mcpSignInNeedsOwnApp = false
     @ObservationIgnored private var mcpSignInTask: Task<Void, Never>?
     /// The HTTP server candidate a Tools page is checking on open.
     var localMCPCheckingServerID: String?
@@ -3280,7 +3277,6 @@ final class AppModel {
             appendLog(level: .warning, "Wait for the current sign-in to finish.")
             return
         }
-        mcpSignInNeedsOwnApp = false
         guard let candidate = localMCPScanState.candidate(id: candidateID),
               candidate.transport == .http,
               let url = candidate.url else {
@@ -3332,10 +3328,6 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 mcpSignInServerID = nil
                 mcpSignInErrorMessage = error.localizedDescription
-                mcpSignInNeedsOwnApp = switch error as? MCPUpstreamOAuthError {
-                case .needsOwnClient, .registrationFailed: true
-                default: false
-                }
                 appendLog(level: .error, "Sign-in to \(candidate.displayName) failed: \(error.localizedDescription)")
             }
         }
