@@ -77,10 +77,12 @@ struct LocalMCPServerCandidate: Identifiable, Hashable, Sendable {
                 LocalMCPScanner.isSecretLikeURLSegment(String(segment)) ? "<redacted>" : String(segment)
             }
             .joined(separator: "/")
+        // `percentEncodedQuery` would stop the app here: it accepts only text
+        // that is already encoded, and "<" is not.
         if components.query != nil {
-            components.percentEncodedQuery = "<redacted>"
+            components.query = "<redacted>"
         }
-        return components.string ?? url
+        return components.string?.replacing("%3Credacted%3E", with: "<redacted>") ?? url
     }
 
     var displayEndpoint: String {
@@ -255,8 +257,23 @@ struct LocalMCPToolSummary: Identifiable, Hashable, Sendable {
     let inputSchema: JSONValue?
     let annotations: JSONValue?
 
+    static let titleLength = 80
+
+    /// The server chooses these words, and MacRemote writes them in its own
+    /// sentences, such as an approval's. So a title is one short line of
+    /// visible text: no line breaks, and nothing that hides or reorders others.
     var displayTitle: String {
-        title ?? name.replacingOccurrences(of: "_", with: " ").capitalized
+        let shown = Self.visibleLine(title ?? "")
+        return shown.isEmpty ? Self.visibleLine(name.replacingOccurrences(of: "_", with: " ").capitalized) : shown
+    }
+
+    private static func visibleLine(_ text: String) -> String {
+        let visible = text.unicodeScalars.filter { $0.properties.generalCategory != .format }
+        let line = String(String.UnicodeScalarView(visible))
+            .components(separatedBy: .whitespacesAndNewlines.union(.controlCharacters))
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return String(line.prefix(titleLength))
     }
 
     var capability: ToolCapability {
@@ -477,6 +494,8 @@ struct LocalMCPScanner: Sendable {
 
         do {
             return try await probeHTTP(url: url, baseHeaders: baseHeaders)
+        } catch LocalMCPScannerError.httpStatus(let status, "", _) where ![401, 403].contains(status) {
+            throw MCPServerAccessError.unexpectedAnswer(serverName: candidate.displayName, status: status)
         } catch LocalMCPScannerError.httpStatus(403, let body, let challenge) {
             throw MCPServerAccessError.missingPermission(
                 status: 403,
@@ -689,9 +708,7 @@ struct LocalMCPScanner: Sendable {
         switch response.statusCode {
         case 200..<300:
             guard let body = response.body else {
-                throw LocalMCPScannerError.invalidResponse(
-                    "server/discover returned no JSON response"
-                )
+                throw LocalMCPScannerError.httpStatus(response.statusCode, "")
             }
             return try MCPUpstreamProtocol.classifyDiscoverResponse(body)
         case 400, 404, 405:
@@ -927,7 +944,7 @@ struct LocalMCPScanner: Sendable {
     /// A row that declares its own `Authorization` keeps it: two rows at one
     /// address may sign in as different accounts. So does one with a saved API
     /// key, in whatever header: the owner chose it over a sign-in.
-    private func withStoredSignIn(_ candidate: LocalMCPServerCandidate) -> LocalMCPServerCandidate {
+    func withStoredSignIn(_ candidate: LocalMCPServerCandidate) -> LocalMCPServerCandidate {
         guard candidate.transport == .http,
               !candidate.usesSavedAPIKey,
               !candidate.headers.contains(where: { $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }),
@@ -1538,7 +1555,7 @@ struct LocalMCPScanner: Sendable {
             return ([:], response.headers)
         }
         guard let body = response.body else {
-            throw LocalMCPScannerError.invalidResponse("response was neither JSON nor JSON SSE")
+            throw LocalMCPScannerError.httpStatus(response.statusCode, "")
         }
         return (body, response.headers)
     }
@@ -1546,7 +1563,7 @@ struct LocalMCPScanner: Sendable {
     private func statusError(_ response: LocalMCPHTTPResponse) -> LocalMCPScannerError {
         .httpStatus(
             response.statusCode,
-            String(decoding: response.data.prefix(1024), as: UTF8.self),
+            MCPHTTPResponseBody.snippet(of: response.data),
             challenge: headerValue(named: "WWW-Authenticate", in: response.headers)
         )
     }
@@ -2003,27 +2020,32 @@ struct LocalMCPScanner: Sendable {
         guard let components = URLComponents(string: value) else {
             return false
         }
-        return (components.scheme == "http" || components.scheme == "https") && components.host != nil
+        return ["http", "https"].contains(components.scheme?.lowercased()) && components.host != nil
     }
 
     /// True for an address on this Mac: the one answer every rule that treats
-    /// this Mac and other computers differently uses. Foundation keeps the
-    /// brackets around an IPv6 host, so `http://[::1]:8000` has the host
-    /// `[::1]`. An IPv4 address has to parse as one: a prefix test would also
-    /// accept a hostname such as "127.example.com".
+    /// this Mac and other computers differently uses. It covers the spellings
+    /// that always mean this Mac; no name is looked up. An address has to
+    /// parse as one: a prefix test would also accept a hostname such as
+    /// "127.example.com". Foundation keeps the brackets around an IPv6 host.
     static func isLoopbackMCPURL(_ value: String) -> Bool {
-        guard let host = URLComponents(string: value)?.host?.lowercased() else {
+        guard var host = URLComponents(string: value)?.host?.lowercased() else {
             return false
         }
-        return host == "localhost" || host == "::1" || host == "[::1]"
-            || IPv4Address(host)?.rawValue.first == 127
+        if host.hasSuffix(".") { host.removeLast() }
+        if host == "localhost" || host.hasSuffix(".localhost") { return true }
+        func isThisMac(_ address: IPv4Address) -> Bool { address.rawValue.first == 127 || address == .any }
+        if let address = IPv4Address(host) { return isThisMac(address) }
+        guard let address = IPv6Address(host.trimmingCharacters(in: ["[", "]"])) else { return false }
+        return address.isLoopback || address == .any || address.asIPv4.map(isThisMac) == true
     }
 
     /// The host to name for an address on another computer, or nil for one on
-    /// this Mac.
+    /// this Mac. A host with letters from another alphabet is named by its
+    /// encoded form, so it can't pass for the one it looks like.
     static func remoteHost(of url: String) -> String? {
         guard !isLoopbackMCPURL(url) else { return nil }
-        return URLComponents(string: url)?.host?.lowercased() ?? url
+        return URLComponents(string: url)?.encodedHost?.lowercased() ?? url
     }
 
     static func isSecretLikeURLSegment(_ segment: String) -> Bool {
@@ -2146,7 +2168,7 @@ private enum LocalMCPScannerError: LocalizedError {
         case .invalidResponse(let detail):
             "Invalid MCP response: \(detail)"
         case .jsonRPCError(let detail):
-            "MCP JSON-RPC error: \(detail)"
+            "MCP JSON-RPC error: \(String(decoding: detail.utf8.prefix(1024), as: UTF8.self))"
         }
     }
 }

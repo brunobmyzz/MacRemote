@@ -88,6 +88,30 @@ struct RemoteMCPAppModelTests {
         #expect(await eventually { context.toolIDs == ["notes_create", "notes_delete"] })
     }
 
+    @Test("Tools the owner shared from this Mac are Not Shared once their row points at another computer")
+    func rowMovedToAnotherComputer() async throws {
+        let context = try RemoteContext()
+        defer { context.tearDown() }
+        let model = context.model
+        let service = context.service
+        let local = try service.onLoopback()
+        _ = try await context.add(url: "http://127.0.0.1:\(local.port)/mcp")
+        #expect(model.setToolEnabled(id: "notes_search", enabled: true) == nil)
+
+        let list = model.addedMCPServerList.fileURL
+        let moved = try String(contentsOf: list, encoding: .utf8)
+            .replacing("\\/", with: "/")
+            .replacing("http://127.0.0.1:\(local.port)/mcp", with: service.url)
+        try Data(moved.utf8).write(to: list)
+        await model.rescanAfterAddedServerListChange()
+        model.queueRemoteToolChecks()
+        await context.settle()
+
+        let tool = try #require(model.tool(id: "notes_search"))
+        #expect(tool.mcpBridgeRemoteHost == service.host)
+        #expect(!model.isToolExposed(tool))
+    }
+
     @Test("A server is asked once an hour at most, and not for ten minutes after a failure")
     func checksWaitTheirTurn() async throws {
         let context = try RemoteContext()
@@ -118,10 +142,44 @@ struct RemoteMCPAppModelTests {
         #expect(model.localMCPScanState.candidate(id: candidate.id)?.probeError == nil)
         #expect(model.localMCPErrorMessage == nil)
 
+        // Still away ten minutes later: that is no news for Activity. The
+        // owner's Refresh says so on the page, until a check succeeds.
+        func waitTenMinutes() {
+            model.failedToolCheckDates = model.failedToolCheckDates.mapValues { $0.addingTimeInterval(-11 * 60) }
+        }
+        waitTenMinutes()
+        await openPageAndActivate()
+        #expect(service.requests.count > tried)
+        #expect(model.logs.count { $0.message.hasPrefix("Could not update Notes") } == 1)
+        model.importLocalMCPServer(candidateID: candidate.id, intent: .update)
+        await context.settle()
+        #expect(model.localMCPErrorMessage?.hasPrefix("MacRemote can't reach Notes.") == true)
+
         service.update { $0.isOffline = false }
-        model.failedToolCheckDates = model.failedToolCheckDates.mapValues { $0.addingTimeInterval(-11 * 60) }
+        waitTenMinutes()
         await openPageAndActivate()
         #expect(service.count(of: "tools/list") == 2)
+        #expect(model.localMCPErrorMessage == nil)
+    }
+
+    @Test("A quiet check that takes long doesn't hold up servers and CLIs on this Mac")
+    func slowCheckBlocksNothingHere() async throws {
+        let context = try RemoteContext()
+        defer { context.tearDown() }
+        let model = context.model
+        let remote = try await context.add()
+        let local = try context.service.onLoopback()
+        let here = try await context.add(url: "http://127.0.0.1:\(local.port)/mcp", name: "Here")
+        context.service.update { $0.holdsToolList = true }
+        context.makeChecksDue()
+
+        model.checkMCPServer(candidateID: remote.id)
+
+        #expect(model.hasPendingImport(candidateID: remote.id))
+        #expect(model.canRemoveAddedMCPServer(here))
+        #expect(!model.hasPendingFirstPartyImports)
+        context.service.release()
+        await context.settle()
     }
 
     @Test("An app's tool list starts a check and never waits for it")
@@ -304,6 +362,63 @@ struct RemoteMCPAppModelTests {
         #expect(ServerProblemNote.namesSignInOptions(message))
     }
 
+    @Test("What a server said about its sign-in stays on its page when the configs are read again")
+    func rescanKeepsWhatTheServerSaid() async throws {
+        let context = try RemoteContext()
+        defer { context.tearDown() }
+        let model = context.model
+        context.service.update { $0.key = (header: "authorization", value: "Bearer first-key") }
+        var options = MCPServerSignInOptions()
+        options.method = .apiKey
+        options.apiKey = "first-key"
+        let candidate = try await context.add(signIn: options)
+        func shown() -> LocalMCPServerCandidate? { model.localMCPScanState.candidate(id: candidate.id) }
+
+        context.service.update { $0.key?.value = "Bearer second-key" }
+        context.makeChecksDue()
+        model.queueRemoteToolChecks()
+        await context.settle()
+        let refused = "Notes refused the saved API key. Update it in Sign-In Options…"
+        #expect(shown()?.probeError == refused)
+        // Another app saved its config, so activation reads them all again.
+        await model.rescanAfterAddedServerListChange()
+        model.checkMCPServer(candidateID: candidate.id)
+        await context.settle()
+        #expect(shown()?.probeError == refused)
+
+        // The owner's new way in is another matter, also while it can't be tried.
+        context.service.update { $0.isOffline = true }
+        options.apiKey = "second-key"
+        #expect(model.changeMCPServerSignInOptions(candidateID: candidate.id, to: options) == nil)
+        #expect(shown()?.probeError == nil)
+        #expect(await eventually { shown()?.probeError?.hasPrefix("MacRemote can't reach Notes.") == true })
+
+        let open = try RemoteContext()
+        defer { open.tearDown() }
+        let free = try await open.add()
+        open.model.noteSignInRequired(by: try #require(open.model.tool(id: "notes_search")))
+        await open.model.rescanAfterAddedServerListChange()
+        #expect(open.model.localMCPScanState.candidate(id: free.id)?.needsSignIn == true)
+    }
+
+    @Test("A sign-in the last scan missed is used, so the tools it opened stay")
+    func importLooksUpTheSignIn() async throws {
+        let context = try RemoteContext()
+        defer { context.tearDown() }
+        let model = context.model
+        context.service.update { $0.signIn = .optional }
+        let candidate = try await context.add()
+        #expect(!candidate.usesUpstreamOAuth)
+        // The reply arrived while that scan was running.
+        try context.signIns.save(context.service.signIn(expiresIn: 3600), for: context.service.url)
+
+        model.importLocalMCPServer(candidateID: candidate.id, intent: .update)
+        await context.settle()
+
+        #expect(context.toolIDs == ["notes_create", "notes_search"])
+        #expect(model.localMCPScanState.candidate(id: candidate.id)?.usesUpstreamOAuth == true)
+    }
+
     @Test("Signing out works offline and keeps the tools, and Refresh then asks for a sign-in, not the server")
     func signingOutOffline() async throws {
         let context = try RemoteContext()
@@ -404,13 +519,7 @@ struct RemoteMCPAppModelTests {
         // Tool calls use the app's own network session, so this one is on
         // loopback. Like Google, it lists its tools to anyone.
         service.update { $0.signIn = .forCalls }
-        let local = try LoopbackHTTPServer { request in
-            let reply = service.answer(
-                to: .init(method: request.method, path: request.path, headers: request.headers, body: Data(request.body.utf8)),
-                origin: "http://\(request.headers["host"] ?? "")"
-            )
-            return .init(status: reply.status, headers: ["Content-Type": "application/json"], body: reply.body)
-        }
+        let local = try service.onLoopback()
         let candidate = try await context.add(url: "http://127.0.0.1:\(local.port)/mcp")
         #expect(!candidate.needsSignIn)
 
@@ -420,6 +529,32 @@ struct RemoteMCPAppModelTests {
         #expect(await eventually { model.localMCPScanState.candidate(id: candidate.id)?.needsSignIn == true })
         try await Task.sleep(for: .milliseconds(50))
         #expect(model.logs.count { $0.message.contains("refused a tool call") } == 1)
+    }
+
+    @Test("A tool call that finds the sign-in ended shows Sign-in Required, not Signed in")
+    func endedSignInShowsOnThePage() async throws {
+        let context = try RemoteContext()
+        defer { context.tearDown() }
+        let model = context.model
+        let service = context.service
+        service.update { $0.signIn = .required }
+        let local = try service.onLoopback()
+        let origin = "http://127.0.0.1:\(local.port)"
+        var signIn = service.signIn(expiresIn: 3600)
+        signIn.tokenEndpoint = "\(origin)/token"
+        try context.signIns.save(signIn, for: "\(origin)/mcp")
+        let candidate = try await context.add(url: "\(origin)/mcp")
+        #expect(context.toolIDs == ["notes_create", "notes_search"])
+        signIn.expiresAt = Date()
+        try context.signIns.save(signIn, for: "\(origin)/mcp")
+        service.update { $0.renews = false }
+
+        _ = try await model.toolSurfaceRuntime.execute(toolID: "notes_search")
+        _ = try await model.toolSurfaceRuntime.execute(toolID: "notes_search")
+
+        #expect(await eventually { model.localMCPScanState.candidate(id: candidate.id)?.needsSignIn == true })
+        #expect(model.signInState(of: candidate) == .none)
+        #expect(local.requests.count { $0.path == "/token" } == 1)
     }
 
     // MARK: Keep Sign-Ins Fresh
@@ -551,9 +686,14 @@ private struct RemoteContext {
 
     var toolIDs: [String] { model.tools.map(\.id).sorted() }
 
-    /// Adds the service as Notes and waits for the import to end.
-    func add(url: String? = nil, signIn: MCPServerSignInOptions = .init()) async throws -> LocalMCPServerCandidate {
-        #expect(model.addMCPServer(name: "Notes", server: .address(url ?? service.url), signIn: signIn) == nil)
+    /// Adds the service and waits for the import to end.
+    func add(
+        url: String? = nil,
+        name: String = "Notes",
+        signIn: MCPServerSignInOptions = .init()
+    ) async throws -> LocalMCPServerCandidate {
+        model.addedMCPServerCandidateID = nil
+        #expect(model.addMCPServer(name: name, server: .address(url ?? service.url), signIn: signIn) == nil)
         #expect(await eventually { model.addedMCPServerCandidateID != nil })
         await settle()
         let id = try #require(model.addedMCPServerCandidateID)
@@ -568,7 +708,10 @@ private struct RemoteContext {
     }
 
     func settle() async {
-        #expect(await eventually { !model.hasPendingFirstPartyImports && model.localMCPCheckingServerID == nil })
+        #expect(await eventually {
+            !model.localMCPScanState.candidates.contains { model.hasPendingImport(candidateID: $0.id) }
+                && model.localMCPCheckingServerID == nil
+        })
     }
 
     func makeChecksDue() {
@@ -689,6 +832,18 @@ private final class RemoteService: @unchecked Sendable {
             return nil
         }
         action?()
+    }
+
+    /// The same service on this Mac. Tool calls use the app's own network
+    /// session, which a test can't replace.
+    func onLoopback() throws -> LoopbackHTTPServer {
+        try LoopbackHTTPServer { [self] request in
+            let reply = answer(
+                to: .init(method: request.method, path: request.path, headers: request.headers, body: Data(request.body.utf8)),
+                origin: "http://\(request.headers["host"] ?? "")"
+            )
+            return .init(status: reply.status, headers: ["Content-Type": "application/json"], body: reply.body)
+        }
     }
 
     func answer(to request: Request, origin: String) -> (status: Int, body: String) {

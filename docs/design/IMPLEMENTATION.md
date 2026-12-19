@@ -1336,7 +1336,8 @@ asks on every call to a write, because a read-only tool runs unasked
   dropped. Each job takes `localMCPScanner.firstPartyCandidate(for:)` when it
   starts and uses it in place of the scan's candidate when the executable
   differs, so an Update after a move probes the new path.
-  `hasPendingFirstPartyImports` (any import runs or waits) disables
+  `hasPendingFirstPartyImports` (an import of a server on this Mac runs or
+  waits; one on another computer can be slow and doesn't count) disables
   `FirstPartyProviderRow` and the Federico **Update from Catalog**;
   `hasPendingImport(candidateID:)` disables a server page's own Import and
   Refresh;
@@ -1530,14 +1531,17 @@ itself, the way Codex and Claude Code do.
   one server share one exchange (`MCPUpstreamOAuthStore.refreshOnce`);
   `accessToken(for:)` refreshes an expired token; `refreshRejectedSignIn`
   handles a 401 to a stored sign-in for both the bridge and the scanner (one
-  refresh, then `forget` when a refresh cannot work); `forget` drops a token a
-  401 proved dead; `signOut` revokes when the server offers
-  `revocation_endpoint`, then forgets. Each sign-in request has a 30-second deadline and a 1 MiB
+  refresh). Either one forgets a sign-in the server refuses to renew, so the
+  Tools page asks for a new one. `signOut` forgets it at once, then revokes when the
+  server offers `revocation_endpoint`; tokens from a renewal that ends after it
+  are revoked too. Each sign-in request has a 30-second deadline and a 1 MiB
   response limit.
 - Store: `MCPUpstreamOAuthStore` — one Keychain item per normalized server URL
   (service `MacRemote.upstream-mcp-oauth`), memoized in memory, read
-  non-interactively. A bare "/" path counts as none; an item saved under the
-  former name is still read, and moves at the next write.
+  non-interactively. A bare "/" path counts as none, and a query is part of the
+  name. Up to 1.6 the "/" was kept and the query left out; an item saved under
+  such a name is still read, for a server on this Mac in the query's case, and
+  the next write saves it under its new one.
   `InMemoryKeychainSecretStore` backs tests.
 - Model: `MCPBridgeHeaderValueSourceKind.oauth` and
   `MCPBridgeHeader.upstreamOAuthAuthorization`. The kind enters the security
@@ -1559,7 +1563,8 @@ itself, the way Codex and Claude Code do.
   `signedInWithMacRemote()` to an HTTP server whose URL has a stored sign-in
   and whose config row declares no `Authorization` of its own
   (`withStoredSignIn`, before dedupe; two rows at one address may be two
-  accounts). Rescans and relaunches then check it
+  accounts). An import applies it again when it starts, for a sign-in saved
+  after that scan. Rescans and relaunches then check it
   with its token and keep the runtime identity its imported tools carry
   (#18). `LocalMCPScanner.probe` turns a 401 into `signInRequired` when the
   server publishes OAuth metadata, or, for a candidate that uses the sign-in,
@@ -1587,7 +1592,7 @@ Decision D103. The services and models:
 
 - Local or remote: `LocalMCPScanner.isLoopbackMCPURL` is the one test, and
   `ToolDefinition.mcpBridgeRemoteHost` is the host to name for a remote tool
-  (nil for every tool that runs on this Mac).
+  (nil for every tool that runs on this Mac), in the encoded form requests use.
 - List: an address row in `mcp-servers.json` may have `"apiKeyHeader"`, the
   header that carries the saved key. `AddedMCPServers.address(from:macRemoteAddresses:)`,
   `apiKeyHeader(from:)`, and `apiKey(from:prefix:)` check what the owner types;
@@ -1598,9 +1603,11 @@ Decision D103. The services and models:
   (service `MacRemote.upstream-mcp-access`), keyed like the sign-ins. Tools
   carry `MCPBridgeHeaderValueSourceKind.savedKey` and the header's name.
   `MCPServerAccessError` holds the sentences for a missing, locked, or refused
-  key, a missing permission, and a server that can't be reached.
+  key, a missing permission, a server that can't be reached, and an address
+  that answers with a web page, a redirect, or nothing an MCP server would say.
 - Listing: `MCPUpstreamToolCollector` follows `nextCursor` over HTTP and stdio,
-  up to 50 pages and 2,000 tools. Anything short of the whole list is an error.
+  up to 50 pages, 2,000 tools, and 32 MiB in all. Anything short of the whole
+  list is an error.
   `LocalMCPProbeResult.skillsReadFailed` tells a failed skills read from a
   server without skills.
 - Sign-in required: a call that gets a 401 from a server it sent no sign-in to
@@ -1629,7 +1636,8 @@ AppModel (`Stores/AppModel+RemoteMCP.swift`, with the import itself in
   tailnet) is what the address check refuses.
 - Late answers: an import of a remote server commits only while
   `isStillListed` finds its row, with the same address and key header, in the
-  list on disk. So Remove Server… works during an import of a remote server
+  list on disk. So Remove Server… works during an import of a remote server,
+  and that import doesn't hold up removing one on this Mac
   (`canRemoveAddedMCPServer`). It also deletes the key or own app and the
   sign-in (`forgetAccess`), unless another app lists the same address.
 - Quiet tool checks: `queueRemoteToolChecks` queues an `.automatic` import for
@@ -1638,11 +1646,17 @@ AppModel (`Stores/AppModel+RemoteMCP.swift`, with the import itself in
   by a hash of the address), last failure over ten minutes old (in memory). It
   runs after each quiet refresh, on every activation, from `checkMCPServer`
   when the page opens, and on `LocalMCPServerEvent.toolsListed`, which the
-  server sends before it answers `tools/list` and never waits for.
+  server sends before it answers `tools/list` and never waits for. Failures in
+  a row write one Activity line (`isNewTrouble`), and a success clears the red
+  error a failed Refresh of that server left on its page.
+- A config rescan keeps `needsSignIn` and `probeError` of a remote server whose
+  row and sign-in are unchanged (`markMCPCandidatesWithNewFlags`): opening its
+  page doesn't ask it again, so they would be lost.
 - Only `.update` (Refresh) removes a tool a remote server stopped listing. Any
   other import keeps it, rebound with `ToolDefinition.withServer(of:)` to the
   address and sign-in the rest of the family uses. Every new tool of a remote
-  server starts Not Shared, also on `.add` (`replaceLocalMCPBridgeTools`).
+  server starts Not Shared, also on `.add`, and so does every tool of a row that
+  was edited to another remote address (`replaceLocalMCPBridgeTools`).
 - A lost sign-in (`hasLostSignIn`): tools that were imported with a sign-in
   that is gone. The server is not asked then, not even by Refresh, because it
   may list fewer tools without one.

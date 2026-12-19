@@ -185,10 +185,18 @@ struct MCPServerSignInOptionsSheet: View {
         func keyHeader(_ options: MCPServerSignInOptions) -> String? {
             options.method == .apiKey ? options.apiKeyHeader : nil
         }
-        let asks = "Saving signs MacRemote out of \(request.serverName), if it was signed in, and asks for its tools again."
-        return keyHeader(options) == keyHeader(request.saved)
-            ? asks
-            : asks + " Tools set to Always Allow ask again."
+        var sentences = ["Saving signs MacRemote out of \(request.serverName), if it was signed in, and asks for its tools again."]
+        if options.method != request.saved.method {
+            switch request.saved.method {
+            case .automatic: break
+            case .apiKey: sentences.append("It also deletes the saved API key.")
+            case .ownApp: sentences.append("It also deletes the saved app.")
+            }
+        }
+        if keyHeader(options) != keyHeader(request.saved) {
+            sentences.append("Tools set to Always Allow ask again.")
+        }
+        return sentences.joined(separator: " ")
     }
 
     private func save() {

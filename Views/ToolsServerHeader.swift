@@ -59,11 +59,16 @@ struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: V
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: Space.s1) {
-                HStack(spacing: Space.s2) {
-                    Text(title)
-                        .font(TypeRamp.sourceTitle)
-                        .lineLimit(1)
-                    chips
+                // Chips drop under the title before they would shorten it.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        titleText
+                        chips
+                    }
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        titleText
+                        HStack(spacing: Space.s2) { chips }
+                    }
                 }
                 Text(subtitle)
                     .font(TypeRamp.rowDetail)
@@ -72,6 +77,12 @@ struct ToolsPageHeader<Chips: View, Detail: View, Actions: View, Notes: View>: V
                 detail
             }
         }
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(TypeRamp.sourceTitle)
+            .lineLimit(1)
     }
 
     /// Wraps instead of squeezing, so a narrow column never shortens a verb

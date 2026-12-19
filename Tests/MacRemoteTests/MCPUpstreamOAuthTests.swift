@@ -232,17 +232,22 @@ struct MCPUpstreamOAuthTests {
         let session = OAuthMock.session()
         OAuthMock.install(responder: Self.rotatingRefreshResponder())
         let store = MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore())
-        try store.save(Self.credential(token: "token-1", refreshToken: "refresh-1", expiresAt: .distantPast), for: Self.serverURL)
+        var signIn = Self.credential(token: "token-1", refreshToken: "refresh-1", expiresAt: .distantPast)
+        signIn.revocationEndpoint = "https://oauth-mcp.test/revoke"
+        try store.save(signIn, for: Self.serverURL)
         let client = MCPUpstreamOAuthClient(urlSession: session, store: store, openURL: { _ in })
 
         async let token = client.accessToken(for: Self.serverURL)
         while OAuthMock.requests().isEmpty {
             try await Task.sleep(for: .milliseconds(5))
         }
-        client.forget(serverURL: Self.serverURL)
+        await client.signOut(serverURL: Self.serverURL).value
 
         #expect(try await token == nil)
         #expect(store.credential(for: Self.serverURL) == nil)
+        // The tokens that arrived after it would otherwise stay valid.
+        let revoked = OAuthMock.requests().filter { $0.path == "/revoke" }.compactMap { Self.form($0.body)["token"] }
+        #expect(revoked.sorted() == ["refresh-1", "refresh-2", "token-1", "token-2"])
     }
 
     @Test func aStoredTokenEndpointThatIsNotTrustworthyNeverGetsTheRefreshToken() async throws {
@@ -606,6 +611,66 @@ struct MCPUpstreamOAuthTests {
         try keychain.write(item, account: "https://oauth-mcp.test/")
         store.remove(for: "https://oauth-mcp.test/")
         #expect(!MCPUpstreamOAuthStore(keychain: keychain).isSignedIn("https://oauth-mcp.test/"))
+    }
+
+    /// They also left out the query, so two servers on this Mac could share a
+    /// sign-in. The one with a query still finds it, and leaves it to the
+    /// other one when it renews.
+    @Test func aSignInSavedWithoutTheQueryIsStillFoundOnThisMac() throws {
+        let saved = Self.credential(token: "token-1", refreshToken: "refresh-1")
+        let item = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
+        let keychain = InMemoryKeychainSecretStore()
+        try keychain.write(item, account: Self.loopbackURL)
+        try keychain.write(item, account: Self.serverURL)
+        let address = Self.loopbackURL + "?project=alpha"
+        let store = MCPUpstreamOAuthStore(keychain: keychain)
+
+        #expect(store.credential(for: address) == saved)
+        #expect(store.credential(for: Self.serverURL + "?project=alpha") == nil)
+
+        let renewed = Self.credential(token: "token-2", refreshToken: "refresh-2")
+        #expect(try store.replace(saved, with: renewed, for: address))
+        let relaunched = MCPUpstreamOAuthStore(keychain: keychain)
+        #expect(relaunched.credential(for: address) == renewed)
+        #expect(relaunched.credential(for: Self.loopbackURL) == saved)
+
+        relaunched.remove(for: address)
+        #expect(!MCPUpstreamOAuthStore(keychain: keychain).isSignedIn(address))
+    }
+
+    /// A service may refuse with status 200 and repeat what it was sent. That
+    /// text reaches the Tools page and Activity.
+    @Test func aRefusalThatRepeatsTheFormHidesItsSecrets() async throws {
+        let session = OAuthMock.session()
+        OAuthMock.install { request in
+            switch request.path {
+            case "/token":
+                .json(#"{"error":"invalid_grant","error_description":"got \#(String(decoding: request.body, as: UTF8.self))"}"#)
+            case "/.well-known/oauth-authorization-server":
+                .json(#"{"issuer":"https://oauth-mcp.test","authorization_endpoint":"https://oauth-mcp.test/authorize","token_endpoint":"https://oauth-mcp.test/token","code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["client_secret_post"]}"#)
+            default:
+                .notFound
+            }
+        }
+        let client = MCPUpstreamOAuthClient(
+            urlSession: session,
+            store: MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore()),
+            openURL: { url in await Self.answerAuthorize(url, state: Self.query(url)["state"] ?? "") },
+            signInTimeout: 10
+        )
+
+        let error = await #expect(throws: MCPUpstreamOAuthError.self) {
+            try await client.signIn(
+                serverURL: Self.serverURL,
+                serverName: "Mock",
+                ownClient: MCPUpstreamOAuthOwnClient(clientID: "own-app", clientSecret: "own/secret==", scopes: nil)
+            )
+        }
+
+        let message = try #require(error?.localizedDescription)
+        let form = Self.form(try #require(OAuthMock.requests().last { $0.path == "/token" }).body)
+        #expect(message.contains("client_secret=[hidden]"))
+        #expect(!message.contains(try #require(form["code_verifier"])))
     }
 
     /// The server may end the old sign-in the moment it renews it. A Keychain

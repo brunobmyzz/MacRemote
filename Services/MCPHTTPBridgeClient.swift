@@ -505,7 +505,7 @@ actor MCPHTTPBridgeClient {
             challenge: challenge,
             serverName: bridge.serverName,
             headers: bridge.headers
-        ) ?? MCPHTTPBridgeError.httpStatus(response.statusCode, response.bodySnippet, challenge: challenge)
+        ) ?? MCPHTTPBridgeError.httpStatus(response.statusCode, MCPHTTPResponseBody.snippet(of: response.data), challenge: challenge)
     }
 
     private func sendJSONRPC(
@@ -722,10 +722,6 @@ private struct MCPHTTPBridgeResponse {
     let data: Data
     let headers: [String: String]
     let object: [String: Any]?
-
-    var bodySnippet: String {
-        String(decoding: data.prefix(1024), as: UTF8.self)
-    }
 }
 
 private enum MCPHTTPBridgeError: LocalizedError {

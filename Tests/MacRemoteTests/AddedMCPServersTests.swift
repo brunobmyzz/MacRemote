@@ -112,6 +112,7 @@ struct AddedMCPServersTests {
         ("http://localhost:3000/mcp", nil),
         ("https://[::1]:8443/mcp", nil),
         ("https://mcp.example.com/mcp", nil),
+        ("HTTPS://mcp.example.com/mcp", nil),
         ("http://mcp.example.com/mcp", .addressNeedsHTTPS),
         ("http://127.0.0.1.example.com/mcp", .addressNeedsHTTPS),
         ("https://owner:secret@mcp.example.com/mcp", .addressHasCredentials),

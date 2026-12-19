@@ -134,17 +134,23 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
     /// "https://host". A query does: services use it to choose the project or
     /// the access a sign-in covers.
     static func account(for serverURL: String) -> String {
-        account(for: serverURL, rootPath: "")
+        account(for: serverURL, rootPath: "", keepsQuery: true)
     }
 
-    /// The name versions up to 1.6 gave an address with nothing but "/" for
-    /// a path. Nil for every other address.
+    /// The name versions up to 1.6 gave this address: they kept a "/" that
+    /// was the whole path, and left out the query. Nil when it has the same
+    /// name now. They signed in only to servers on this Mac, so a query is
+    /// left out only there: anywhere else it says what a sign-in covers.
     private static func formerAccount(for serverURL: String) -> String? {
-        let former = account(for: serverURL, rootPath: "/")
+        let former = account(
+            for: serverURL,
+            rootPath: "/",
+            keepsQuery: !LocalMCPScanner.isLoopbackMCPURL(serverURL)
+        )
         return former == account(for: serverURL) ? nil : former
     }
 
-    private static func account(for serverURL: String, rootPath: String) -> String {
+    private static func account(for serverURL: String, rootPath: String, keepsQuery: Bool) -> String {
         let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: trimmed) else {
             return trimmed
@@ -152,6 +158,9 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
         components.scheme = components.scheme?.lowercased()
         components.host = components.host?.lowercased()
         components.fragment = nil
+        if !keepsQuery {
+            components.query = nil
+        }
         var path = components.path
         while path.hasSuffix("/") {
             path.removeLast()
@@ -175,7 +184,8 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
     private func write(_ credential: MCPUpstreamOAuthCredential, for serverURL: String) throws {
         let data = try JSONEncoder().encode(credential)
         try keychain.write(String(decoding: data, as: UTF8.self), account: Self.account(for: serverURL))
-        if let former = Self.formerAccount(for: serverURL) {
+        // A name without the query may also be the one another server uses.
+        if let former = Self.formerAccount(for: serverURL), URLComponents(string: serverURL)?.query == nil {
             keychain.delete(account: former)
         }
     }
@@ -745,22 +755,30 @@ struct MCPUpstreamOAuthClient: Sendable {
         )
         guard try store.replace(current, with: refreshed, for: serverURL) else {
             // The owner signed out, or signed in again, while the server was
-            // answering. Whatever is stored now is the sign-in to use.
-            return store.credential(for: serverURL)
+            // answering. Whatever is stored now is the sign-in to use. Signing
+            // out revoked only the old tokens, so these go now.
+            let stored = store.credential(for: serverURL)
+            if stored == nil {
+                await revoke(refreshed, serverURL: serverURL)
+            }
+            return stored
         }
         return refreshed
     }
 
     /// A usable access token for this server, refreshing an expired one when
-    /// the server allows it. Nil means the owner has to sign in. Throws when
-    /// the token expired and the server or the network couldn't answer: the
-    /// sign-in is still good, so the owner must not be told to repeat it.
+    /// the server allows it. Nil means the owner has to sign in; a sign-in the
+    /// server refused to renew is forgotten, so the Tools page asks for a new
+    /// one. Throws when the token expired and the server or the network
+    /// couldn't answer: the sign-in is still good, so the owner must not be
+    /// told to repeat it.
     func accessToken(for serverURL: String) async throws -> String? {
         guard let credential = store.credential(for: serverURL) else { return nil }
         guard credential.isExpired() else { return credential.accessToken }
         do {
             return try await refresh(serverURL: serverURL)?.accessToken
         } catch MCPUpstreamOAuthError.tokenExchangeFailed, MCPUpstreamOAuthError.insecureEndpoint {
+            _ = store.remove(credential, for: serverURL)
             return nil
         }
     }
@@ -768,12 +786,6 @@ struct MCPUpstreamOAuthClient: Sendable {
     /// True when MacRemote holds its own sign-in for this server.
     func isSignedIn(serverURL: String) -> Bool {
         store.isSignedIn(serverURL)
-    }
-
-    /// Drops a stored sign-in without contacting the server (a 401 already
-    /// proved it is dead). The Tools page then offers Sign In again.
-    func forget(serverURL: String) {
-        store.remove(for: serverURL)
     }
 
     /// The server refused the stored sign-in: one refresh attempt, shared by
@@ -801,23 +813,30 @@ struct MCPUpstreamOAuthClient: Sendable {
 
     /// Forgets the sign-in at once, so signing out never waits for the server
     /// and works offline. The returned task then tells the server to revoke
-    /// the tokens, if it offers that. The refresh token goes first: it is the
-    /// one that lasts.
+    /// the tokens.
     @discardableResult
     func signOut(serverURL: String) -> Task<Void, Never> {
         let credential = store.credential(for: serverURL)
         store.remove(for: serverURL)
         return Task {
-            guard let credential, let revocation = credential.revocationEndpoint else { return }
-            for (kind, token) in [("refresh_token", credential.refreshToken), ("access_token", credential.accessToken)] {
-                guard let token, !token.isEmpty else { continue }
-                _ = try? await postForm(
-                    revocation,
-                    fields: ["token": token, "token_type_hint": kind],
-                    as: Registration(credential),
-                    serverURL: serverURL
-                )
+            if let credential {
+                await revoke(credential, serverURL: serverURL)
             }
+        }
+    }
+
+    /// Tells the server to end these tokens, if it offers that. The refresh
+    /// token goes first: it is the one that lasts.
+    private func revoke(_ credential: MCPUpstreamOAuthCredential, serverURL: String) async {
+        guard let revocation = credential.revocationEndpoint else { return }
+        for (kind, token) in [("refresh_token", credential.refreshToken), ("access_token", credential.accessToken)] {
+            guard let token, !token.isEmpty else { continue }
+            _ = try? await postForm(
+                revocation,
+                fields: ["token": token, "token_type_hint": kind],
+                as: Registration(credential),
+                serverURL: serverURL
+            )
         }
     }
 
@@ -876,7 +895,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         let (data, response) = try await send(request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let object = try? JSONSerialization.checkedObject(with: data) as? [String: Any],
               let clientID = object["client_id"] as? String, !clientID.isEmpty else {
             throw MCPUpstreamOAuthError.registrationFailed(
                 "HTTP \(status)\(Self.detail(from: data))"
@@ -926,12 +945,17 @@ struct MCPUpstreamOAuthClient: Sendable {
         request.httpBody = Data(Self.formEncoded(fields).utf8)
         var (data, response) = try await send(request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if !(200..<300).contains(status) {
-            // This text reaches the app that made the call.
-            let secrets = ["code", "code_verifier", "refresh_token", "token", "client_secret"].compactMap { fields[$0] }
-            data = MCPHTTPResponseBody.hiding(secrets, in: data)
+        func parsed() -> [String: Any] { (try? JSONSerialization.checkedObject(with: data) as? [String: Any]) ?? [:] }
+        var object = parsed()
+        if !(200..<300).contains(status) || (object["access_token"] as? String ?? "").isEmpty {
+            // Not a new token, so what it says may reach the Tools page,
+            // Activity, and the app that made the call. Some services refuse
+            // with status 200, and some repeat the form they were sent.
+            let secrets = ["code", "code_verifier", "refresh_token", "token"].compactMap { fields[$0] }
+                + [registration.clientSecret].compactMap { $0 }
+            data = MCPHTTPResponseBody.hiding(secrets + secrets.map(Self.formValue), in: data)
+            object = parsed()
         }
-        let object = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         // RFC 6749 §5.2 refuses a token with 400 or 401. Any other failure (a
         // server in trouble, a firewall, "slow down") says nothing about the
         // token, so it must not read as the server refusing it.
@@ -1000,7 +1024,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             return nil
         }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return try? JSONSerialization.checkedObject(with: data) as? [String: Any]
     }
 
     /// Sends one sign-in request under a deadline and a size limit. A server

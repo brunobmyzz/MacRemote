@@ -201,10 +201,11 @@ It cannot:
   Shared;
 - approve a call, or hide where one goes. The approval names the host from the
   address the owner entered. Only the part of the tool's name after the server's
-  name is the server's own text;
+  name is the server's own text: one line of visible text, 80 characters at most;
 - use up the Mac with a long answer: one response is cut off at 32 MiB, a tool
-  list at 50 pages or 2,000 tools, a call at the tool's timeout, and a skills
-  read at 10 seconds.
+  list at 50 pages, 2,000 tools, or 32 MiB in all, a call at the tool's timeout,
+  and a skills read at 10 seconds. JSON nested more than 128 levels deep is
+  refused, because parsing it would overflow the stack and end the app.
 
 The key or sign-in for such a server stays in the Keychain. It is never in a
 file MacRemote writes, a log, an approval, or a fingerprint. Another program

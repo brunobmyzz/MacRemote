@@ -295,7 +295,7 @@ struct AddedMCPServers: Sendable {
         guard components.user == nil, components.password == nil else {
             throw Problem.addressHasCredentials
         }
-        guard components.scheme == "https" || LocalMCPScanner.isLoopbackMCPURL(address) else {
+        guard components.scheme?.lowercased() == "https" || LocalMCPScanner.isLoopbackMCPURL(address) else {
             throw Problem.addressNeedsHTTPS
         }
         guard !macRemoteAddresses.compactMap(listener(at:)).contains(where: { $0 == listener(at: address) }) else {

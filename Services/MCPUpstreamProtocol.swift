@@ -697,6 +697,8 @@ struct MCPHTTPResponseTooLarge: LocalizedError {
 struct MCPUpstreamToolCollector {
     static let maximumPages = 50
     static let maximumTools = 2_000
+    /// For all pages together: what MacRemote keeps of it goes into a file.
+    static let maximumBytes = MCPHTTPResponseBody.maximumBytes
 
     struct Failure: LocalizedError {
         let errorDescription: String?
@@ -707,6 +709,7 @@ struct MCPUpstreamToolCollector {
     /// The `params` of the next request, or nil when every page is read.
     private(set) var nextParams: [String: Any]? = [:]
     private var pages = 0
+    private var bytes = 0
     private var cursors = Set<String>()
 
     mutating func receive(_ result: [String: Any]) throws {
@@ -716,6 +719,10 @@ struct MCPUpstreamToolCollector {
         }
         pages += 1
         tools += page ?? []
+        bytes += try JSONSerialization.checkedData(withJSONObject: page ?? []).count
+        guard bytes <= Self.maximumBytes else {
+            throw Failure(errorDescription: "The server's tool list is too long: MacRemote reads at most \(Self.maximumBytes / 1_048_576) MB of it.")
+        }
         let cursor = (result["nextCursor"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         guard tools.count <= Self.maximumTools, cursor == nil || pages < Self.maximumPages else {
             throw Failure(errorDescription: "The server's tool list is too long: MacRemote reads at most \(Self.maximumTools.formatted()) tools on \(Self.maximumPages) pages.")
@@ -841,12 +848,19 @@ enum MCPHTTPResponseBody {
         return body
     }
 
+    /// The start of a refusal's body, for an error message. A web page, which
+    /// a wrong address or a proxy answers with, gives nothing worth showing.
+    static func snippet(of data: Data) -> String {
+        let text = String(decoding: data.prefix(1024), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.hasPrefix("<") ? "" : text
+    }
+
     /// The body is either plain JSON or a Server-Sent Events stream whose last
     /// JSON `data:` payload is the message. Line endings are normalized first:
     /// SSE allows CRLF, and Swift treats "\r\n" as one character, so splitting
     /// on "\n" alone finds nothing in such a stream.
     static func jsonRPCMessage(from data: Data) -> [String: Any]? {
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        if let object = try? JSONSerialization.checkedObject(with: data) as? [String: Any] {
             return object
         }
 
@@ -864,7 +878,7 @@ enum MCPHTTPResponseBody {
             let body = dataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             guard body.hasPrefix("{"),
                   let eventData = body.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: eventData) as? [String: Any] else {
+                  let object = try? JSONSerialization.checkedObject(with: eventData) as? [String: Any] else {
                 continue
             }
             return object

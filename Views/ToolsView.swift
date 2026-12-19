@@ -396,6 +396,14 @@ struct ToolsView: View {
             }
     }
 
+    /// Quiet checks list the tools of a server on another computer again, so
+    /// removing one there doesn't last (D103).
+    private static func returnNote(for removed: [ToolDefinition]) -> String {
+        removed.contains { $0.mcpBridgeRemoteHost != nil }
+            ? " MacRemote adds a tool back, Not Shared, when a later check of its server finds it."
+            : ""
+    }
+
     private var toolsDialogs: some View {
         toolsPresentations
             .confirmationDialog(
@@ -405,8 +413,8 @@ struct ToolsView: View {
                 presenting: toolPendingRemoval
             ) { tool in
                 Button("Remove Tool", role: .destructive) { performRemoval(of: tool) }
-            } message: { _ in
-                Text("Apps lose access immediately; its Always Allow settings are cleared.")
+            } message: { tool in
+                Text("Apps lose access immediately; its Always Allow settings are cleared.\(Self.returnNote(for: [tool]))")
             }
             .confirmationDialog(
                 selectionPendingRemoval?.removalTitle ?? "",
@@ -416,7 +424,7 @@ struct ToolsView: View {
             ) { batch in
                 Button(batch.removalConfirmTitle, role: .destructive) { performRemoval(of: batch) }
             } message: { batch in
-                Text(batch.removalMessage)
+                Text(batch.removalMessage + Self.returnNote(for: appModel.tools.filter { batch.removableIDs.contains($0.id) }))
             }
             .confirmationDialog(
                 "Refresh “\(serverPendingRefresh?.serverName ?? "")”?",

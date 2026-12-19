@@ -118,6 +118,11 @@ extension AppModel {
             cancelMCPSignIn()
         }
         mcpSignInErrorMessage = nil
+        // What the server said about the old way in no longer holds.
+        var asked = candidate
+        asked.needsSignIn = false
+        asked.probeError = nil
+        localMCPScanState = localMCPScanState.replacingCandidate(asked)
         if access != saved, !isListedByAnotherApp(url) {
             upstreamOAuth.signOut(serverURL: url)
         }
@@ -237,6 +242,15 @@ extension AppModel {
             remoteToolCheckDates[key] = Date()
         }
         failedToolCheckDates[key] = succeeded ? nil : Date()
+    }
+
+    /// False when a quiet check of a server on another computer fails as the
+    /// one before it did: a server or connection that stays away gets one line
+    /// in Activity, not one every ten minutes.
+    func isNewTrouble(_ error: any Error, with candidate: LocalMCPServerCandidate) -> Bool {
+        guard let url = candidate.url, failedToolCheckDates[Self.toolCheckKey(for: url)] != nil else { return true }
+        return (error as? MCPServerAccessError)?.isOwnersToFix == true
+            && candidate.probeError != error.localizedDescription
     }
 
     /// True when a server on another computer gave its tools to a sign-in that

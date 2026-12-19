@@ -104,6 +104,9 @@ enum MCPServerAccessError: LocalizedError, Equatable {
     case accessRequired(serverName: String)
     case needsMorePermission(serverName: String, usesKey: Bool)
     case unreachable(serverName: String, isOnThisMac: Bool)
+    /// Something answered, but with nothing an MCP server would say: a web
+    /// page, a redirect, or an empty refusal.
+    case unexpectedAnswer(serverName: String, status: Int)
 
     var errorDescription: String? {
         switch self {
@@ -123,6 +126,10 @@ enum MCPServerAccessError: LocalizedError, Equatable {
             "MacRemote can't reach \(name). Check your internet connection, then try again."
         case .unreachable(let name, isOnThisMac: true):
             "MacRemote can't reach \(name). Check that it is running on this Mac, then try again."
+        case .unexpectedAnswer(let name, let status) where status >= 500 || status == 429:
+            "\(name) can't answer right now (HTTP \(status)). Try again later."
+        case .unexpectedAnswer(let name, let status):
+            "\(name) didn't answer like an MCP server\(status < 300 ? "" : " (HTTP \(status))"). Check its address."
         }
     }
 
@@ -131,7 +138,7 @@ enum MCPServerAccessError: LocalizedError, Equatable {
     var isOwnersToFix: Bool {
         switch self {
         case .keyMissing, .keyRefused, .accessRequired, .needsMorePermission: true
-        case .keyLocked, .unreachable: false
+        case .keyLocked, .unreachable, .unexpectedAnswer: false
         }
     }
 

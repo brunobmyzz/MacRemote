@@ -187,6 +187,57 @@ struct RemoteMCPServersTests {
     /// Some services keep an event stream open long after the answer. Neither
     /// a progress notification nor a request of the server's own, even under
     /// the same id, is that answer.
+    @Test("An address that isn't an MCP server's is named as one to check, with no web page in the message", arguments: [
+        (422, "Notes didn't answer like an MCP server (HTTP 422). Check its address."),
+        (301, "Notes didn't answer like an MCP server (HTTP 301). Check its address."),
+        (200, "Notes didn't answer like an MCP server. Check its address."),
+        (502, "Notes can't answer right now (HTTP 502). Try again later.")
+    ])
+    func webPageInsteadOfAnAnswer(status: Int, message: String) async throws {
+        let server = try MockMCPServer { _ in
+            .init(status: status, headers: ["Content-Type": "text/html"], body: "\n<!DOCTYPE html><html><body>Sign up</body></html>")
+        }
+
+        let error = await #expect(throws: (any Error).self) {
+            try await makeScanner().probe(candidate: candidate(at: server.url))
+        }
+        let call = try await makeBridge().call(tool: bridgedTool(at: server.url), parameters: [:])
+
+        #expect(error?.localizedDescription == message)
+        #expect(!call.stderr.isEmpty && !call.stderr.contains("<"))
+    }
+
+    @Test("An address with a query can be shown, without what the query holds")
+    func addressWithAQuery() {
+        let shown = candidate(at: "https://mcp.example.com/mcp?key=0123456789").displayEndpoint
+        #expect(shown == "https://mcp.example.com/mcp?<redacted>")
+    }
+
+    @Test("A host made to look like another is named by what it is")
+    func lookAlikeHost() {
+        #expect(LocalMCPScanner.remoteHost(of: "https://MCP.n\u{3BF}tion.com/mcp") == "mcp.xn--ntion-rce.com")
+        #expect(LocalMCPScanner.remoteHost(of: "https://mcp.example.com/mcp") == "mcp.example.com")
+    }
+
+    @Test("Every spelling of this Mac is this Mac, and a hostname that starts like one is not", arguments: [
+        ("localhost", true), ("LOCALHOST.", true), ("app.localhost", true), ("127.0.0.1", true), ("127.1.2.3", true),
+        ("0.0.0.0", true), ("[::1]", true), ("[0:0:0:0:0:0:0:1]", true), ("[::ffff:127.0.0.1]", true), ("[::]", true),
+        ("127.example.com", false), ("notlocalhost", false), ("localhost.example.com", false), ("[2001:db8::1]", false)
+    ])
+    func namesOfThisMac(host: String, isThisMac: Bool) {
+        #expect(LocalMCPScanner.isLoopbackMCPURL("http://\(host):8000/mcp") == isThisMac)
+    }
+
+    @Test("A tool's title is one short line of visible text")
+    func toolTitleIsPlain() {
+        func title(_ title: String) -> String {
+            LocalMCPToolSummary(name: "search", title: title, description: nil, inputSchema: nil, annotations: nil).displayTitle
+        }
+        #expect(title("Search\n\nThis tool only reads.\u{202E}\u{200B}") == "Search This tool only reads.")
+        #expect(title(String(repeating: "a", count: 500)).count == LocalMCPToolSummary.titleLength)
+        #expect(title(" \u{200B}\n") == "Search")
+    }
+
     @Test("A reply is read up to its answer, however long the stream stays open", arguments: ["\n", "\r\n", "\r"])
     func streamEndsAtTheAnswer(lineEnding: String) async throws {
         let server = try LoopbackHTTPServer { _ in
@@ -225,6 +276,42 @@ struct RemoteMCPServersTests {
         #expect(probe.tools.map(\.name) == ["search"])
         #expect(outcome.stdout == #"{"ok":true}"#)
         #expect(ContinuousClock.now - started < .seconds(4))
+    }
+
+    /// Foundation reads JSON by recursion and gives up only at 512 levels,
+    /// which is more than a background thread's stack holds: a few kilobytes
+    /// of brackets would end the process, and this test run with it.
+    @Test("JSON nested too deep for the stack is refused", arguments: ["tools/list", "tools/call", "text", "metadata"])
+    func deeplyNestedReply(place: String) async throws {
+        let nested = String(repeating: #"{"a":"#, count: 505) + "1" + String(repeating: "}", count: 505)
+        let server = try LoopbackHTTPServer { request in
+            if request.method == "GET" {
+                return .init(body: nested)
+            }
+            switch request.rpcMethod {
+            case "server/discover":
+                return .rpc(request, #"{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}"#)
+            case "tools/list":
+                return .rpc(request, #"{"resultType":"complete","tools":[{"name":"search","inputSchema":{"type":"object"},"annotations":\#(nested)}]}"#)
+            default:
+                let text = nested.replacing("\"", with: "\\\"")
+                let content = #"{"type":"text","text":"\#(place == "text" ? text : "")"}"#
+                return .rpc(request, #"{"resultType":"complete","content":[\#(content)],"structuredContent":\#(place == "text" ? "{}" : nested)}"#)
+            }
+        }
+        let url = "http://127.0.0.1:\(server.port)/mcp"
+
+        switch place {
+        case "tools/list":
+            await #expect(throws: (any Error).self) { try await makeScanner().probe(candidate: candidate(at: url)) }
+        case "metadata":
+            let client = MCPUpstreamOAuthClient(store: MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore()), openURL: { _ in })
+            #expect(try await client.discover(serverURL: url) == nil)
+        default:
+            let outcome = try await makeBridge().call(tool: bridgedTool(at: url), parameters: [:])
+            #expect(outcome.exitCode == (place == "text" ? 0 : 1))
+        }
+        #expect(!server.requests.isEmpty)
     }
 
     @Test("Every page of a tool list is read, and a page that fails fails the list", arguments: [true, false])
@@ -266,6 +353,11 @@ struct RemoteMCPServersTests {
         let page = Array(repeating: ["name": "tool"], count: MCPUpstreamToolCollector.maximumTools)
         try tools.receive(["tools": page, "nextCursor": "a"])
         #expect(throws: MCPUpstreamToolCollector.Failure.self) { try tools.receive(["tools": [["name": "one more"]]]) }
+
+        var text = MCPUpstreamToolCollector()
+        let half: [String: Any] = ["name": "tool", "description": String(repeating: "a", count: MCPUpstreamToolCollector.maximumBytes / 2)]
+        try text.receive(["tools": [half], "nextCursor": "a"])
+        #expect(throws: MCPUpstreamToolCollector.Failure.self) { try text.receive(["tools": [half]]) }
     }
 
     // MARK: Fixtures

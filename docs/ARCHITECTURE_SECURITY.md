@@ -995,10 +995,17 @@ server's own description of each shared tool, up to 8,192 characters
 description is not part of the security fingerprint.
 
 A tool list can span several pages. MacRemote follows them over HTTP and stdio,
-up to 50 pages and 2,000 tools. A page that fails or repeats fails the whole
-listing, because half a list would look like removed tools
+up to 50 pages, 2,000 tools, and 32 MiB in all. A page that fails or repeats
+fails the whole listing, because half a list would look like removed tools
 (`MCPUpstreamToolCollector`). One HTTP response may hold 32 MiB, and an event
-stream is read only up to the answer to the request.
+stream is read only up to the answer to the request. JSON nested more than 128
+levels deep is refused, here and in requests from connected apps
+(`JSONSerialization.checkedObject`): the system's parser follows nesting by
+recursion and would overflow the stack, which ends the app.
+
+A server names its own tools. A title is kept as one line of visible text, 80
+characters at most (`LocalMCPToolSummary.displayTitle`), because the Approval
+window writes it above MacRemote's own sentence.
 
 The bridge probes modern `server/discover` first and applies the safe dual-era
 fallback described above. A modern call uses per-request metadata and validated
@@ -1107,12 +1114,16 @@ and before reconciliation, so it is never shown, never imported, and never
 keeps tools alive. Such an address must be HTTPS and must hold no user name or
 password; a row typed into the file by hand follows the same rules. Add MCP
 Server… also refuses MacRemote's own addresses, which would have it call itself,
-and an address already in the list. "On this Mac" means `localhost`, `::1`, or
-127.0.0.0/8 as written in the address (`LocalMCPScanner.isLoopbackMCPURL`).
-MacRemote does not look up where a name leads.
+and an address already in the list. "On this Mac" means `localhost` or a name that
+ends in `.localhost`, 127.0.0.0/8, `0.0.0.0`, `::1`, or `::`, as written in the
+address (`LocalMCPScanner.isLoopbackMCPURL`). MacRemote does not look up where a
+name leads, so this Mac's own name on the network counts as another computer. A
+host with letters from another alphabet is shown in its encoded form (`xn--…`),
+the one requests use.
 
 Every tool of such a server starts Not Shared, whichever import brought it: its
-effects happen where this Mac can't see them. The other rules for imported tools
+effects happen where this Mac can't see them. So does a tool whose row in
+`mcp-servers.json` was edited to point at such a server. The other rules for imported tools
 apply unchanged: a tool its server marks read-only runs without asking once it
 is shared, and one without a label counts as Write.
 
@@ -1174,7 +1185,7 @@ text in the two files.
 
 The hourly check runs no tool, and the app that asked for `tools/list` gets its
 answer without waiting. It runs one server at a time, waits ten minutes after a
-failure, and skips a server that needs a sign-in, because some list fewer tools
+failure (Activity has a line for the first one only), and skips a server that needs a sign-in, because some list fewer tools
 without one. It can add a tool (Not Shared) and update one, but never removes
 one: a smaller plan or a lost sign-in also shortens the list, and removing a tool
 would erase the owner's choices for it. Only **Refresh** removes. The check has
