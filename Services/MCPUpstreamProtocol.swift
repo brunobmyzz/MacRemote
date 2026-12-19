@@ -689,20 +689,63 @@ struct MCPHTTPResponseTooLarge: LocalizedError {
     }
 }
 
+/// Collects every page of an upstream's `tools/list`. The bridge clients ask
+/// for `nextParams`, send it, and hand the result to `receive(_:)` until there
+/// is nothing left to send. A listing that breaks off, repeats itself, or
+/// never ends fails whole: with part of a list, MacRemote would take the tools
+/// on the other pages for removed.
+struct MCPUpstreamToolCollector {
+    static let maximumPages = 50
+    static let maximumTools = 2_000
+
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+    }
+
+    /// What was listed, in the server's order.
+    private(set) var tools = [[String: Any]]()
+    /// The `params` of the next request, or nil when every page is read.
+    private(set) var nextParams: [String: Any]? = [:]
+    private var pages = 0
+    private var cursors = Set<String>()
+
+    mutating func receive(_ result: [String: Any]) throws {
+        let page = result["tools"] as? [[String: Any]]
+        guard page != nil || pages == 0 else {
+            throw Failure(errorDescription: "The server's tool list broke off at page \(pages + 1).")
+        }
+        pages += 1
+        tools += page ?? []
+        let cursor = (result["nextCursor"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        guard tools.count <= Self.maximumTools, cursor == nil || pages < Self.maximumPages else {
+            throw Failure(errorDescription: "The server's tool list is too long: MacRemote reads at most \(Self.maximumTools.formatted()) tools on \(Self.maximumPages) pages.")
+        }
+        if let cursor, !cursors.insert(cursor).inserted {
+            throw Failure(errorDescription: "The server's tool list never ends: it sent MacRemote back to a page it had already read.")
+        }
+        nextParams = cursor.map { ["cursor": $0] }
+    }
+}
+
 /// Reads one JSON-RPC message out of an HTTP MCP response body.
 enum MCPHTTPResponseBody {
     /// The most bytes MacRemote keeps from one upstream response: the same
     /// bound the stdio bridge puts on one message.
     static let maximumBytes = MCPStdioMessageInbox.maximumBufferedBytes
 
-    /// Sends `request` and returns the whole response body, refusing one over
+    /// Sends `request` and returns the response body, refusing one over
     /// `maximumBytes`. `URLSession.data(for:)` would hold in memory whatever
-    /// the server chose to send. The request is cancelled on every way out,
-    /// so an oversized or abandoned response stops arriving.
+    /// the server chose to send. An event stream is read up to the answer to
+    /// this request: some servers keep the stream open long after it. The
+    /// request is cancelled on every way out, so nothing more arrives.
+    ///
+    /// `savedKey` is the API key the request carries, if any. It is hidden in
+    /// the body whatever its header is called.
     static func data(
         for request: URLRequest,
         session: URLSession,
-        maximumBytes: Int = maximumBytes
+        maximumBytes: Int = maximumBytes,
+        savedKey: String? = nil
     ) async throws -> (Data, URLResponse) {
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
@@ -711,13 +754,60 @@ enum MCPHTTPResponseBody {
         }
         var body = [UInt8]()
         body.reserveCapacity(Int(max(0, response.expectedContentLength)))
+        var answer = response.mimeType?.lowercased() == "text/event-stream" ? AwaitedAnswer(to: request) : nil
         for try await byte in bytes {
             guard body.count < maximumBytes else {
                 throw MCPHTTPResponseTooLarge(maximumBytes: maximumBytes)
             }
             body.append(byte)
+            if answer?.ends(body) == true { break }
         }
-        return (hiding(credentials(in: request), in: Data(body)), response)
+        return (hiding(credentials(in: request) + (savedKey.map { [$0] } ?? []), in: Data(body)), response)
+    }
+
+    /// Watches an event stream for the answer to one request. A progress
+    /// notification or a request from the server can come first.
+    private struct AwaitedAnswer {
+        private let id: NSObject
+        private var eventStart = 0
+        private var lineIsEmpty = true
+        private var previousByte: UInt8 = 0
+
+        /// Nil for a notification, which has no answer.
+        init?(to request: URLRequest) {
+            guard let body = request.httpBody,
+                  let message = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let id = message["id"] as? NSObject else {
+                return nil
+            }
+            self.id = id
+        }
+
+        /// True when the byte just added to `body` ends the event that holds
+        /// the answer. A blank line ends an event, and a line ends with LF,
+        /// CR, or both.
+        mutating func ends(_ body: [UInt8]) -> Bool {
+            let lineFeed = UInt8(ascii: "\n"), carriageReturn = UInt8(ascii: "\r")
+            let byte = body[body.count - 1]
+            defer { previousByte = byte }
+            guard byte == lineFeed || byte == carriageReturn else {
+                lineIsEmpty = false
+                return false
+            }
+            if byte == lineFeed, previousByte == carriageReturn { return false }
+            guard lineIsEmpty else {
+                lineIsEmpty = true
+                return false
+            }
+            defer { eventStart = body.count }
+            guard let message = MCPHTTPResponseBody.jsonRPCMessage(from: Data(body[eventStart...])),
+                  message["result"] != nil || message["error"] != nil else {
+                return false
+            }
+            // A server that couldn't read the request answers without its id.
+            let hasID = message["id"] != nil && !(message["id"] is NSNull)
+            return hasID ? id.isEqual(message["id"]) : message["error"] != nil
+        }
     }
 
     /// The sign-in values a request carries: `Authorization`, with and without
@@ -736,6 +826,8 @@ enum MCPHTTPResponseBody {
     /// sign-in on to the app that made the call.
     static func hiding(_ credentials: [String], in body: Data) -> Data {
         var body = body
+        // JSON may write "/" as "\/".
+        let credentials = credentials + credentials.map { $0.replacing("/", with: "\\/") }
         // Longest first, so a value inside another one leaves nothing behind.
         // A short value is no secret, and would blank out ordinary text.
         for credential in credentials.sorted(by: { $0.count > $1.count }) where credential.count >= 8 {

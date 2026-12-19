@@ -390,6 +390,19 @@ struct MCPStdioBridgeClientTests {
         pool.drain()
     }
 
+    @Test func aProbeReadsEveryPageOfTheToolList() async throws {
+        let fixture = try StdioProtocolFixture()
+        defer { fixture.remove() }
+
+        let probe = try await fixture.probe(mode: "paged", timeoutSeconds: 10)
+
+        #expect(probe.tools.map(\.name) == ["one", "two"])
+        #expect(try fixture.transcript().map { $0.params["cursor"] as? String } == [nil, nil, "page-2"])
+        await #expect(throws: MCPUpstreamToolCollector.Failure.self) {
+            try await fixture.probe(mode: "paged-loop", timeoutSeconds: 10)
+        }
+    }
+
     @Test func cancellingDelayedCallStopsTheStdioServerPromptly() async throws {
         let fixture = try StdioProtocolFixture()
         defer { fixture.remove() }
@@ -943,7 +956,7 @@ private final class StdioProtocolFixture: @unchecked Sendable {
                         "message": "Method not found"
                     }
                 })
-            elif mode in ("delayed-call", "stubborn-group", "deaf-call", "task-forever", "task-slow-ack", "modern-ask-12", "task-ask-12"):
+            elif mode in ("paged", "paged-loop", "delayed-call", "stubborn-group", "deaf-call", "task-forever", "task-slow-ack", "modern-ask-12", "task-ask-12"):
                 reply({
                     "jsonrpc": "2.0",
                     "id": message.get("id"),
@@ -958,7 +971,13 @@ private final class StdioProtocolFixture: @unchecked Sendable {
                 time.sleep(60)
             continue
 
-        if method == "tools/list":
+        if method == "tools/list" and mode in ("paged", "paged-loop"):
+            first = (message.get("params") or {}).get("cursor") is None
+            result = {"resultType": "complete", "tools": [{"name": "one" if first else "two", "inputSchema": {"type": "object"}}]}
+            if first or mode == "paged-loop":
+                result["nextCursor"] = "page-2"
+            reply({"jsonrpc": "2.0", "id": message.get("id"), "result": result})
+        elif method == "tools/list":
             reply({
                 "jsonrpc": "2.0",
                 "id": message.get("id"),

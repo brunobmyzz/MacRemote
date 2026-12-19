@@ -394,6 +394,7 @@ struct LocalMCPScannerTests {
 
         #expect(result.tools.map(\.name) == ["search"])
         #expect(result.skills.isEmpty)
+        #expect(result.skillsReadFailed)
         #expect(LocalMCPScannerURLProtocolMock.requests().map(\.method) == ["server/discover", "tools/list", "skills/list"])
         #expect(Date().timeIntervalSince(started) < 5)
     }

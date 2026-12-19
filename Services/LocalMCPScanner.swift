@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 
 struct LocalMCPServerCandidate: Identifiable, Hashable, Sendable {
     enum Transport: String, Codable, Hashable, Sendable {
@@ -40,6 +41,11 @@ struct LocalMCPServerCandidate: Identifiable, Hashable, Sendable {
     /// True when MacRemote's own sign-in supplies this server's `Authorization`.
     var usesUpstreamOAuth: Bool {
         headers.contains(where: \.isUpstreamOAuth)
+    }
+
+    /// True when the server gets the API key the owner saved in MacRemote.
+    var usesSavedAPIKey: Bool {
+        headers.contains(where: \.isSavedAPIKey)
     }
 
     /// The same server, authorized by MacRemote's own sign-in instead of any
@@ -218,6 +224,9 @@ struct LocalMCPProbeResult: Hashable, Sendable {
     let tools: [LocalMCPToolSummary]
     /// Read when the server declares the Skills extension (SPEC D84).
     var skills: [MCPUpstreamSkill] = []
+    /// The server declares the Skills extension but its skills could not be
+    /// read, so an empty `skills` does not mean it has none.
+    var skillsReadFailed = false
     /// Tools the server listed that MacRemote could not use (an input schema
     /// it cannot mirror). An import keeps the legacy row of such a tool
     /// instead of treating it as gone (D87).
@@ -273,6 +282,7 @@ struct LocalMCPScanner: Sendable {
     private let stdioBridgeClient: MCPStdioBridgeClient
     private let claudeExtensionEnumerator: @Sendable (URL) -> ClaudeExtensionEnumeration?
     private let oauth: MCPUpstreamOAuthClient
+    private let accessStore: MCPServerAccessStore
 
     init(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -283,7 +293,8 @@ struct LocalMCPScanner: Sendable {
         claudeExtensionEnumerator: @escaping @Sendable (URL) -> ClaudeExtensionEnumeration? = {
             Self.enumerateClaudeExtensionManifests(under: $0)
         },
-        oauthStore: MCPUpstreamOAuthStore = .shared
+        oauthStore: MCPUpstreamOAuthStore = .shared,
+        accessStore: MCPServerAccessStore = .shared
     ) {
         self.homeDirectory = homeDirectory
         self.urlSession = urlSession
@@ -294,13 +305,22 @@ struct LocalMCPScanner: Sendable {
         // Scans only read a stored sign-in and ask whether one is possible;
         // the browser flow belongs to AppModel.
         self.oauth = MCPUpstreamOAuthClient(urlSession: urlSession, store: oauthStore, openURL: { _ in })
+        self.accessStore = accessStore
     }
 
     /// Config ownership view for AppModel reconciliation. Equivalent runtimes
     /// are folded into one candidate, but every declaring app/config remains in
     /// `configurationOwners`; unreadable sentinels are never folded away.
     func configuredCandidatesForReconciliation() async -> [LocalMCPServerCandidate] {
-        deduplicated(await scanConfiguredServers(includeRuntimeSources: false))
+        deduplicated(await scanConfiguredServers(includeRuntimeSources: false).filter(Self.isOwnersToUse))
+    }
+
+    /// A server on another computer is the owner's to use only when they added
+    /// it to MacRemote (D103): one that another app lists was set up for that
+    /// app. Such rows are dropped before dedupe and before reconciliation, so
+    /// none can own, or keep alive, the tools of a server in MacRemote's list.
+    private static func isOwnersToUse(_ candidate: LocalMCPServerCandidate) -> Bool {
+        candidate.url == nil || candidate.isLocal || candidate.source == AddedMCPServers.source
     }
 
     func scan(
@@ -321,7 +341,7 @@ struct LocalMCPScanner: Sendable {
             }
             return lhs.displayName < rhs.displayName
         }
-        candidates = deduplicated(candidates.filter { includeRemote || $0.url == nil || $0.isLocal })
+        candidates = deduplicated(candidates.filter { includeRemote || Self.isOwnersToUse($0) })
 
         guard shouldProbe else {
             return candidates
@@ -417,14 +437,20 @@ struct LocalMCPScanner: Sendable {
             }
         } catch is DeadlineExceeded {
             throw LocalMCPScannerError.timedOut(timeoutSeconds)
+        } catch {
+            throw MCPServerAccessError.connectionFailure(error, serverName: candidate.displayName, serverURL: url) ?? error
         }
         // Skills are optional (SPEC D84): read after the tools, within their
         // own deadline, so a slow or failing skills read never costs the tools.
         if let skillHeaders = probed.skillHeaders {
             let skillsDeadline = min(timeoutSeconds, MCPUpstreamSkillCollector.readDeadlineSeconds)
-            probed.result.skills = (try? await withDeadline(seconds: skillsDeadline) {
-                await self.upstreamSkills(url: url, baseHeaders: skillHeaders)
-            }) ?? []
+            do {
+                probed.result.skills = try await withDeadline(seconds: skillsDeadline) {
+                    try await self.upstreamSkills(url: url, baseHeaders: skillHeaders)
+                }
+            } catch {
+                probed.result.skillsReadFailed = true
+            }
         }
         return probed.result
     }
@@ -445,7 +471,17 @@ struct LocalMCPScanner: Sendable {
 
         do {
             return try await probeHTTP(url: url, baseHeaders: baseHeaders)
-        } catch LocalMCPScannerError.httpStatus(let status, let body) where status == 401 {
+        } catch LocalMCPScannerError.httpStatus(403, let body, let challenge) {
+            throw MCPServerAccessError.missingPermission(
+                status: 403,
+                challenge: challenge,
+                serverName: candidate.displayName,
+                headers: candidate.headers
+            ) ?? LocalMCPScannerError.httpStatus(403, body)
+        } catch LocalMCPScannerError.httpStatus(401, let body, let challenge) {
+            if candidate.usesSavedAPIKey {
+                throw MCPServerAccessError.keyRefused(serverName: candidate.displayName)
+            }
             // A server that publishes OAuth metadata is asking for a sign-in,
             // not reporting a broken config. A stored sign-in that gets 401
             // follows the tool-call rule: one refresh and one more try, and
@@ -457,14 +493,17 @@ struct LocalMCPScanner: Sendable {
                 retryHeaders["Accept"] = "application/json, text/event-stream"
                 do {
                     return try await probeHTTP(url: url, baseHeaders: retryHeaders)
-                } catch LocalMCPScannerError.httpStatus(401, _) {
+                } catch LocalMCPScannerError.httpStatus(401, _, _) {
                     throw LocalMCPScannerError.signInRequired(candidate.displayName)
                 }
             }
-            if await oauth.supportsSignIn(serverURL: url) {
+            if await oauth.supportsSignIn(serverURL: url, challenge: challenge) {
                 throw LocalMCPScannerError.signInRequired(candidate.displayName)
             }
-            throw LocalMCPScannerError.httpStatus(status, body)
+            if candidate.isInAddedServerList, candidate.headers.isEmpty {
+                throw MCPServerAccessError.accessRequired(serverName: candidate.displayName)
+            }
+            throw LocalMCPScannerError.httpStatus(401, body)
         }
     }
 
@@ -474,32 +513,25 @@ struct LocalMCPScanner: Sendable {
             baseHeaders: baseHeaders
         )
         if let discoverResult = verdict.modernResult {
-            let params: [String: Any] = [:]
-            let toolsResponse = try await postJSONRPC(
-                url: url,
-                headers: baseHeaders.merging(
-                    MCPUpstreamProtocol.modernHTTPHeaders(
+            let tools = try await listedTools { params in
+                let toolsResponse = try await postJSONRPC(
+                    url: url,
+                    headers: baseHeaders.merging(
+                        MCPUpstreamProtocol.modernHTTPHeaders(
+                            method: "tools/list",
+                            params: params
+                        )
+                    ) { _, protocolValue in protocolValue },
+                    payload: MCPUpstreamProtocol.modernRequest(
+                        id: "tools",
                         method: "tools/list",
                         params: params
                     )
-                ) { _, protocolValue in protocolValue },
-                payload: MCPUpstreamProtocol.modernRequest(
-                    id: "tools",
-                    method: "tools/list",
-                    params: params
                 )
-            )
-            if let error = toolsResponse.body["error"] {
-                throw LocalMCPScannerError.jsonRPCError(serializedJSON(error))
-            }
-
-            let toolsResult = try MCPUpstreamProtocol.completeResult(from: toolsResponse.body)
-            let tools = (toolsResult["tools"] as? [[String: Any]] ?? []).compactMap {
-                object -> LocalMCPToolSummary? in
-                guard MCPUpstreamProtocol.isValidModernHTTPToolInputSchema(object["inputSchema"]) else {
-                    return nil
+                if let error = toolsResponse.body["error"] {
+                    throw LocalMCPScannerError.jsonRPCError(serializedJSON(error))
                 }
-                return Self.toolSummary(from: object)
+                return try MCPUpstreamProtocol.completeResult(from: toolsResponse.body)
             }
             let declaresSkills = MCPUpstreamProtocol.declaredExtensions(fromDiscoverResult: discoverResult)
                 .contains(MCPUpstreamSkillCollector.extensionIdentifier)
@@ -556,26 +588,16 @@ struct LocalMCPScanner: Sendable {
             allowEmpty: true
         )
 
-        let toolsResponse = try await postJSONRPC(
-            url: url,
-            headers: legacyHeaders,
-            payload: [
-                "jsonrpc": "2.0",
-                "id": "tools",
-                "method": "tools/list"
-            ]
-        )
-        if let error = toolsResponse.body["error"] {
-            throw LocalMCPScannerError.jsonRPCError(serializedJSON(error))
-        }
-
-        let toolsResult = toolsResponse.body["result"] as? [String: Any] ?? [:]
-        let tools = (toolsResult["tools"] as? [[String: Any]] ?? []).compactMap {
-            object -> LocalMCPToolSummary? in
-            guard MCPUpstreamProtocol.isValidModernHTTPToolInputSchema(object["inputSchema"]) else {
-                return nil
+        let tools = try await listedTools { [legacyHeaders] params in
+            var payload: [String: Any] = ["jsonrpc": "2.0", "id": "tools", "method": "tools/list"]
+            if !params.isEmpty {
+                payload["params"] = params
             }
-            return Self.toolSummary(from: object)
+            let toolsResponse = try await postJSONRPC(url: url, headers: legacyHeaders, payload: payload)
+            if let error = toolsResponse.body["error"] {
+                throw LocalMCPScannerError.jsonRPCError(serializedJSON(error))
+            }
+            return toolsResponse.body["result"] as? [String: Any] ?? [:]
         }
         return HTTPProbe(
             result: LocalMCPProbeResult(
@@ -586,30 +608,42 @@ struct LocalMCPScanner: Sendable {
         )
     }
 
-    /// The skills of a server that declared the Skills extension (SPEC D84),
-    /// read with the probe's own headers and sign-in. A failed read costs
-    /// only the skills.
-    private func upstreamSkills(url: String, baseHeaders: [String: String]) async -> [MCPUpstreamSkill] {
-        var collector = MCPUpstreamSkillCollector()
-        do {
-            while let next = collector.nextRequest() {
-                let response = try await postJSONRPC(
-                    url: url,
-                    headers: baseHeaders.merging(
-                        MCPUpstreamProtocol.modernHTTPHeaders(method: next.method, params: next.params)
-                    ) { _, protocolValue in protocolValue },
-                    payload: MCPUpstreamProtocol.modernRequest(
-                        id: "skills-\(UUID().uuidString)",
-                        method: next.method,
-                        params: next.params
-                    )
-                )
-                try collector.receive(response.body)
-            }
-            return collector.skills
-        } catch {
-            return []
+    /// Every tool the server lists that MacRemote can use. `page` asks for one
+    /// page of `tools/list`.
+    private func listedTools(
+        page: ([String: Any]) async throws -> [String: Any]
+    ) async throws -> [LocalMCPToolSummary] {
+        var collector = MCPUpstreamToolCollector()
+        while let params = collector.nextParams {
+            try collector.receive(try await page(params))
         }
+        return collector.tools.compactMap { object in
+            guard MCPUpstreamProtocol.isValidModernHTTPToolInputSchema(object["inputSchema"]) else {
+                return nil
+            }
+            return Self.toolSummary(from: object)
+        }
+    }
+
+    /// The skills of a server that declared the Skills extension (SPEC D84),
+    /// read with the probe's own headers and sign-in.
+    private func upstreamSkills(url: String, baseHeaders: [String: String]) async throws -> [MCPUpstreamSkill] {
+        var collector = MCPUpstreamSkillCollector()
+        while let next = collector.nextRequest() {
+            let response = try await postJSONRPC(
+                url: url,
+                headers: baseHeaders.merging(
+                    MCPUpstreamProtocol.modernHTTPHeaders(method: next.method, params: next.params)
+                ) { _, protocolValue in protocolValue },
+                payload: MCPUpstreamProtocol.modernRequest(
+                    id: "skills-\(UUID().uuidString)",
+                    method: next.method,
+                    params: next.params
+                )
+            )
+            try collector.receive(response.body)
+        }
+        return collector.skills
     }
 
     /// Probes the candidate once and reports which flow the scan should run,
@@ -660,10 +694,7 @@ struct LocalMCPScanner: Sendable {
             }
             return try MCPUpstreamProtocol.classifyDiscoverResponse(body)
         default:
-            throw LocalMCPScannerError.httpStatus(
-                response.statusCode,
-                String(decoding: response.data.prefix(1024), as: UTF8.self)
-            )
+            throw statusError(response)
         }
     }
 
@@ -732,7 +763,10 @@ struct LocalMCPScanner: Sendable {
             return ToolDefinition(
                 id: id,
                 name: "\(serverName): \(upstreamTool.displayTitle)",
-                summary: String((upstreamTool.description ?? "Call upstream MCP tool \(upstreamTool.name).").prefix(600)),
+                summary: String(
+                    (upstreamTool.description ?? "Call upstream MCP tool \(upstreamTool.name).")
+                        .prefix(ToolDefinition.bridgedSummaryLength)
+                ),
                 executablePath: "",
                 argumentPattern: [],
                 parameters: [],
@@ -885,9 +919,11 @@ struct LocalMCPScanner: Sendable {
     /// checked the server without its token, reported Sign-in Required, and
     /// gave it a runtime identity its imported tools no longer matched (#18).
     /// A row that declares its own `Authorization` keeps it: two rows at one
-    /// address may sign in as different accounts.
+    /// address may sign in as different accounts. So does one with a saved API
+    /// key, in whatever header: the owner chose it over a sign-in.
     private func withStoredSignIn(_ candidate: LocalMCPServerCandidate) -> LocalMCPServerCandidate {
         guard candidate.transport == .http,
+              !candidate.usesSavedAPIKey,
               !candidate.headers.contains(where: { $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }),
               let url = candidate.url,
               oauth.isSignedIn(serverURL: url) else {
@@ -1182,9 +1218,12 @@ struct LocalMCPScanner: Sendable {
             switch transport {
             case .http:
                 if let url = Self.resolveHTTPURL(from: config) {
-                    let headerResult = mcpHeaders(from: config)
+                    let headerResult = mcpHeaders(from: config, source: source)
                     if reason == nil {
                         reason = headerResult.blockedReason
+                    }
+                    if reason == nil, source == AddedMCPServers.source, !Self.isLoopbackMCPURL(url) {
+                        reason = Self.refusal(of: { try AddedMCPServers.address(from: url) })
                     }
                     return Self.candidate(
                         source: source,
@@ -1332,8 +1371,30 @@ struct LocalMCPScanner: Sendable {
         return "Entrypoint not found: \(entrypoint)."
     }
 
-    private func mcpHeaders(from config: [String: Any]) -> (headers: [MCPBridgeHeader], blockedReason: String?) {
+    /// Why MacRemote's own list can't hold a value someone typed into the
+    /// file, in the words the sheet uses, or nil.
+    private static func refusal(of read: () throws -> String) -> String? {
+        do {
+            _ = try read()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    private func mcpHeaders(
+        from config: [String: Any],
+        source: String
+    ) -> (headers: [MCPBridgeHeader], blockedReason: String?) {
         var headers = [MCPBridgeHeader]()
+        // Only MacRemote's own list may say where a key saved in MacRemote
+        // goes; the same words in another app's config mean nothing.
+        if source == AddedMCPServers.source, let name = config[AddedMCPServers.apiKeyHeaderKey] as? String {
+            if let reason = Self.refusal(of: { try AddedMCPServers.apiKeyHeader(from: name) }) {
+                return (headers, reason)
+            }
+            headers.append(.savedAPIKey(named: name))
+        }
         if let bearer = config["bearer_token_env_var"] as? String, !bearer.isEmpty {
             headers.append(MCPBridgeHeader(
                 name: "Authorization",
@@ -1377,6 +1438,8 @@ struct LocalMCPScanner: Sendable {
                     throw LocalMCPScannerError.signInRequired(candidate.displayName)
                 }
                 value = token
+            case .savedKey:
+                value = try accessStore.apiKeyHeaderValue(for: candidate.url ?? "", serverName: candidate.displayName)
             }
             resolved[header.name] = (source.prefix ?? "") + value
         }
@@ -1463,8 +1526,7 @@ struct LocalMCPScanner: Sendable {
             payload: payload
         )
         guard (200..<300).contains(response.statusCode) else {
-            let body = String(decoding: response.data.prefix(1024), as: UTF8.self)
-            throw LocalMCPScannerError.httpStatus(response.statusCode, body)
+            throw statusError(response)
         }
         if response.data.isEmpty, allowEmpty {
             return ([:], response.headers)
@@ -1473,6 +1535,14 @@ struct LocalMCPScanner: Sendable {
             throw LocalMCPScannerError.invalidResponse("response was neither JSON nor JSON SSE")
         }
         return (body, response.headers)
+    }
+
+    private func statusError(_ response: LocalMCPHTTPResponse) -> LocalMCPScannerError {
+        .httpStatus(
+            response.statusCode,
+            String(decoding: response.data.prefix(1024), as: UTF8.self),
+            challenge: headerValue(named: "WWW-Authenticate", in: response.headers)
+        )
     }
 
     private func sendJSONRPC(
@@ -1493,7 +1563,11 @@ struct LocalMCPScanner: Sendable {
             request.setValue(value, forHTTPHeaderField: name)
         }
 
-        let (data, response) = try await MCPHTTPResponseBody.data(for: request, session: urlSession)
+        let (data, response) = try await MCPHTTPResponseBody.data(
+            for: request,
+            session: urlSession,
+            savedKey: accessStore.sentAPIKey(for: url)
+        )
         guard let http = response as? HTTPURLResponse else {
             throw LocalMCPScannerError.invalidResponse("missing HTTP response")
         }
@@ -1926,13 +2000,17 @@ struct LocalMCPScanner: Sendable {
         return (components.scheme == "http" || components.scheme == "https") && components.host != nil
     }
 
-    /// True for an address on this Mac. Foundation keeps the brackets around
-    /// an IPv6 host, so `http://[::1]:8000` has the host `[::1]`.
+    /// True for an address on this Mac: the one answer every rule that treats
+    /// this Mac and other computers differently uses. Foundation keeps the
+    /// brackets around an IPv6 host, so `http://[::1]:8000` has the host
+    /// `[::1]`. An IPv4 address has to parse as one: a prefix test would also
+    /// accept a hostname such as "127.example.com".
     static func isLoopbackMCPURL(_ value: String) -> Bool {
         guard let host = URLComponents(string: value)?.host?.lowercased() else {
             return false
         }
-        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+        return host == "localhost" || host == "::1" || host == "[::1]"
+            || IPv4Address(host)?.rawValue.first == 127
     }
 
     static func isSecretLikeURLSegment(_ segment: String) -> Bool {
@@ -2029,7 +2107,7 @@ private enum LocalMCPScannerError: LocalizedError {
     case missingHeaderSource(String)
     case signInRequired(String)
     case executableNotFound(String)
-    case httpStatus(Int, String)
+    case httpStatus(Int, String, challenge: String? = nil)
     case invalidResponse(String)
     case jsonRPCError(String)
     case timedOut(TimeInterval)
@@ -2050,7 +2128,7 @@ private enum LocalMCPScannerError: LocalizedError {
             "Sign in to \(name) in MacRemote › Tools to use its tools."
         case .executableNotFound(let command):
             "MCP stdio executable is not available: \(command)"
-        case .httpStatus(let status, let body):
+        case .httpStatus(let status, let body, _):
             body.isEmpty ? "Upstream MCP server returned HTTP \(status)." : "Upstream MCP server returned HTTP \(status): \(body)"
         case .invalidResponse(let detail):
             "Invalid MCP response: \(detail)"

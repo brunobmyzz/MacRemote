@@ -4116,7 +4116,7 @@ final class LocalMCPServer: @unchecked Sendable {
         // product-authored text. Curated, hand-written, and user-edited
         // summaries compose first, exactly as before.
         let harvestedFrame = harvestedSummaryFrame(for: tool)
-        var parts = harvestedFrame == nil ? [tool.summary] : []
+        var parts = harvestedFrame == nil ? [servedSummary(of: tool)] : []
 
         if let bridge = tool.mcpBridge {
             parts.append("Bridged from the `\(bridge.serverName)` MCP server; forwards JSON to its `\(bridge.toolName)` tool. No shell or executable.")
@@ -4160,6 +4160,19 @@ final class LocalMCPServer: @unchecked Sendable {
 
         return parts.joined(separator: " ")
     }
+
+    /// A bridged tool's saved summary is only the start of its server's
+    /// description, so apps get the description itself. A summary the owner
+    /// rewrote is served as it is.
+    private func servedSummary(of tool: ToolDefinition) -> String {
+        guard let description = tool.mcpBridgeToolDescription,
+              tool.summary == String(description.prefix(ToolDefinition.bridgedSummaryLength)) else {
+            return tool.summary
+        }
+        return String(description.prefix(Self.maximumBridgedDescriptionLength))
+    }
+
+    private static let maximumBridgedDescriptionLength = 8_192
 
     private func harvestedSummaryFrame(for tool: ToolDefinition) -> String? {
         guard let provenance = tool.provenance,

@@ -16,6 +16,9 @@ struct ToolExecutionOutcome: Sendable, Equatable {
     let upstreamMCPResult: MCPBridgeUpstreamResultContext?
     /// Set when a signal killed the tool; see `CommandRunResult`.
     let terminationSignal: Int32?
+    /// The tool's MCP server answered that the owner has to sign in, so its
+    /// page can offer that.
+    let needsSignIn: Bool
 
     init(
         toolID: String,
@@ -31,7 +34,8 @@ struct ToolExecutionOutcome: Sendable, Equatable {
         stdoutBytesAreValidUTF8: Bool = true,
         stdoutPreservationError: String? = nil,
         upstreamMCPResult: MCPBridgeUpstreamResultContext? = nil,
-        terminationSignal: Int32? = nil
+        terminationSignal: Int32? = nil,
+        needsSignIn: Bool = false
     ) {
         self.toolID = toolID
         self.toolName = toolName
@@ -47,6 +51,7 @@ struct ToolExecutionOutcome: Sendable, Equatable {
         self.stdoutPreservationError = stdoutPreservationError
         self.upstreamMCPResult = upstreamMCPResult
         self.terminationSignal = terminationSignal
+        self.needsSignIn = needsSignIn
     }
 
     var succeeded: Bool {
@@ -137,8 +142,11 @@ struct ConfiguredToolExecutor: ToolExecuting {
     /// alone. A relative path is the server's own business: a stdio server
     /// starts in an empty folder (`ProcessRunner.emptyWorkingDirectory`), so
     /// one names nothing unless it climbs out with `..`, which is refused.
+    ///
+    /// A server on another computer can't read this Mac's files, so a path in
+    /// its arguments is its own business and is not judged.
     private func requireReachablePaths(for tool: ToolDefinition, parameters: [String: ToolArgumentValue]) throws {
-        guard !tool.asksBeforeRunning else { return }
+        guard !tool.asksBeforeRunning, tool.mcpBridgeRemoteHost == nil else { return }
         let bridged = tool.backend == .mcpHTTPBridge || tool.backend == .mcpStdioBridge
         // A process tool's `stdin` is fed to the program, never named on its
         // command line.

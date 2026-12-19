@@ -71,6 +71,10 @@ enum MCPBridgeHeaderValueSourceKind: String, Codable, Sendable {
     /// dynamic client registration). The token lives in the Keychain under the
     /// server URL and is never written to the tool registry.
     case oauth
+    /// The API key the owner saved in MacRemote for the server's exact
+    /// address. It lives in the Keychain (`MCPServerAccessStore`); the tool
+    /// registry holds only this kind and the header's name.
+    case savedKey
 }
 
 struct MCPBridgeHeaderValueSource: Codable, Hashable, Sendable {
@@ -113,6 +117,13 @@ struct MCPBridgeHeader: Codable, Hashable, Sendable {
     )
 
     var isUpstreamOAuth: Bool { valueSource?.kind == .oauth }
+
+    /// The header that carries the API key the owner saved for a server.
+    static func savedAPIKey(named name: String) -> MCPBridgeHeader {
+        MCPBridgeHeader(name: name, valueSource: MCPBridgeHeaderValueSource(kind: .savedKey))
+    }
+
+    var isSavedAPIKey: Bool { valueSource?.kind == .savedKey }
 }
 
 /// A credential-free record of one app config that declared an imported MCP
@@ -922,6 +933,14 @@ struct ToolDefinition: Identifiable, Codable, Hashable, Sendable {
         return nil
     }
 
+    /// The host a bridged tool's calls go to when its server is not on this
+    /// Mac, read from the address MacRemote uses, never from what the server
+    /// says about itself. Nil for every tool that runs on this Mac.
+    var mcpBridgeRemoteHost: String? {
+        guard let url = mcpBridge?.serverURL, !LocalMCPScanner.isLoopbackMCPURL(url) else { return nil }
+        return URLComponents(string: url)?.host?.lowercased() ?? url
+    }
+
     var mcpBridgeServerName: String? {
         mcpBridge?.serverName ?? mcpStdioBridge?.serverName
     }
@@ -959,6 +978,14 @@ struct ToolDefinition: Identifiable, Codable, Hashable, Sendable {
     var mcpBridgeToolName: String? {
         mcpBridge?.toolName ?? mcpStdioBridge?.toolName
     }
+
+    var mcpBridgeToolDescription: String? {
+        mcpBridge?.toolDescription ?? mcpStdioBridge?.toolDescription
+    }
+
+    /// How much of its server's description a bridged tool keeps as its
+    /// summary. Apps get the whole description (`LocalMCPServer`).
+    static let bridgedSummaryLength = 600
 
     var mcpBridgeInputSchema: JSONValue? {
         mcpBridge?.inputSchema ?? mcpStdioBridge?.inputSchema

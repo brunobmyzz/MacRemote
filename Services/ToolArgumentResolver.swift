@@ -837,6 +837,9 @@ enum ToolArgumentResolver {
                     guard name.caseInsensitiveCompare("Authorization") == .orderedSame else {
                         throw ToolValidationError.invalidMCPBridge("an oauth header source only supplies Authorization")
                     }
+                case .savedKey:
+                    // Any header the name check above accepts.
+                    break
                 }
             }
         }
@@ -948,8 +951,8 @@ enum ToolArgumentResolver {
                           let keyPath = source.keyPath, !keyPath.isEmpty else {
                         throw ToolValidationError.invalidMCPBridge("tomlFile environment source needs an absolute filePath and keyPath")
                     }
-                case .oauth:
-                    throw ToolValidationError.invalidMCPBridge("environment variables never carry MacRemote's own sign-in")
+                case .oauth, .savedKey:
+                    throw ToolValidationError.invalidMCPBridge("environment variables never carry MacRemote's own sign-in or a saved key")
                 }
             }
         }

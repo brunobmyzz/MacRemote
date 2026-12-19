@@ -178,11 +178,33 @@ struct MCPUpstreamOAuthTests {
 
     @Test func aHostnameThatOnlyLooksLikeLoopbackIsNotTrusted() throws {
         #expect(throws: MCPUpstreamOAuthError.insecureEndpoint("http://127.example.com/token")) {
-            try MCPUpstreamOAuthClient.requireTrustworthy("http://127.example.com/token")
+            try MCPUpstreamOAuthClient.requireTrustworthy("http://127.example.com/token", serverURL: Self.loopbackURL)
         }
-        try MCPUpstreamOAuthClient.requireTrustworthy("http://127.0.0.1:8080/token")
-        try MCPUpstreamOAuthClient.requireTrustworthy("http://localhost:8080/token")
-        try MCPUpstreamOAuthClient.requireTrustworthy("http://[::1]:8080/token")
+        for endpoint in ["http://127.0.0.1:8080/token", "http://localhost:8080/token", "http://[::1]:8080/token"] {
+            try MCPUpstreamOAuthClient.requireTrustworthy(endpoint, serverURL: Self.loopbackURL)
+        }
+    }
+
+    /// A server on another computer could otherwise have MacRemote send
+    /// requests to services that only this Mac can reach.
+    @Test(arguments: ["http://127.0.0.1:39725", "https://localhost:39725", "http://oauth-mcp.test"])
+    func aRemoteServersSignInServiceIsHTTPSAndNotOnThisMac(issuer: String) async throws {
+        let session = OAuthMock.session()
+        OAuthMock.install { request in
+            request.path == "/.well-known/oauth-protected-resource/mcp"
+                ? .json(#"{"resource":"https://oauth-mcp.test/mcp","authorization_servers":["\#(issuer)"]}"#)
+                : .notFound
+        }
+        let client = MCPUpstreamOAuthClient(
+            urlSession: session,
+            store: MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore()),
+            openURL: { _ in Issue.record("the browser must never open for a refused sign-in service") }
+        )
+
+        await #expect(throws: MCPUpstreamOAuthError.insecureEndpoint("\(issuer)/.well-known/oauth-authorization-server")) {
+            try await client.discover(serverURL: Self.serverURL)
+        }
+        #expect(OAuthMock.requests().map(\.path) == ["/.well-known/oauth-protected-resource/mcp"])
     }
 
     /// Many servers replace the refresh token each time it is used. Two calls
@@ -388,15 +410,22 @@ struct MCPUpstreamOAuthTests {
 
     /// A refused refresh ends the sign-in. A server that is merely in trouble
     /// says nothing about the token, so the sign-in has to survive it.
-    @Test(arguments: [(400, false), (503, true)])
+    /// Some services refuse with status 200 and an error.
+    @Test(arguments: [
+        (400, #"{"error":"invalid_grant"}"#, false),
+        (200, #"{"error":"bad_refresh_token"}"#, false),
+        (200, "<html>Back soon</html>", true),
+        (503, #"{"error":"invalid_grant"}"#, true),
+    ])
     func aFailedRefreshForgetsTheSignInOnlyWhenTheServerRefusedIt(
         tokenStatus: Int,
+        tokenReply: String,
         keepsSignIn: Bool
     ) async throws {
         let session = OAuthMock.session()
         OAuthMock.install { request in
             request.path == "/token"
-                ? .json(#"{"error":"invalid_grant"}"#, statusCode: tokenStatus)
+                ? .json(tokenReply, statusCode: tokenStatus)
                 : .init(statusCode: 401, body: "")
         }
         let store = MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore())
@@ -552,6 +581,92 @@ struct MCPUpstreamOAuthTests {
     @Test func storeAccountsIgnoreCaseAndTrailingSlashButKeepTheQuery() {
         #expect(MCPUpstreamOAuthStore.account(for: "HTTP://127.0.0.1:39725/mcp/") == "http://127.0.0.1:39725/mcp")
         #expect(MCPUpstreamOAuthStore.account(for: "https://Example.com/MCP/?x=1#f") == "https://example.com/MCP?x=1")
+    }
+
+    /// Versions up to 1.6 saved the sign-in for an address with nothing but a
+    /// "/" for a path under that "/". It must still be found, and a renewal or
+    /// a sign-out must leave no copy of it behind.
+    @Test func aSignInSavedForARootAddressIsStillFound() throws {
+        let saved = Self.credential(token: "token-1", refreshToken: "refresh-1")
+        let item = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
+        let keychain = InMemoryKeychainSecretStore()
+        try keychain.write(item, account: "https://oauth-mcp.test/")
+
+        for address in ["https://oauth-mcp.test/", "https://oauth-mcp.test"] {
+            #expect(MCPUpstreamOAuthStore(keychain: keychain).credential(for: address) == saved)
+        }
+
+        let store = MCPUpstreamOAuthStore(keychain: keychain)
+        let renewed = Self.credential(token: "token-2", refreshToken: "refresh-2")
+        _ = store.credential(for: "https://oauth-mcp.test/")
+        #expect(try store.replace(saved, with: renewed, for: "https://oauth-mcp.test/"))
+        #expect(throws: KeychainSecretStoreError.self) { try keychain.read(account: "https://oauth-mcp.test/", interactive: false) }
+        #expect(MCPUpstreamOAuthStore(keychain: keychain).credential(for: "https://oauth-mcp.test") == renewed)
+
+        try keychain.write(item, account: "https://oauth-mcp.test/")
+        store.remove(for: "https://oauth-mcp.test/")
+        #expect(!MCPUpstreamOAuthStore(keychain: keychain).isSignedIn("https://oauth-mcp.test/"))
+    }
+
+    /// The server may end the old sign-in the moment it renews it. A Keychain
+    /// that won't take the new one must not cost the owner both.
+    @Test func aRenewedSignInTheKeychainRefusesIsStillUsed() async throws {
+        let session = OAuthMock.session()
+        OAuthMock.install(responder: Self.rotatingRefreshResponder())
+        let expired = Self.credential(token: "token-1", refreshToken: "refresh-1", expiresAt: .distantPast)
+        let store = MCPUpstreamOAuthStore(
+            keychain: ReadOnlyKeychain(item: String(decoding: try JSONEncoder().encode(expired), as: UTF8.self))
+        )
+        let client = MCPUpstreamOAuthClient(urlSession: session, store: store, openURL: { _ in })
+
+        _ = try? await client.accessToken(for: Self.serverURL)
+
+        #expect(try await client.accessToken(for: Self.serverURL) == "token-2")
+        #expect(OAuthMock.requests().count == 1)
+    }
+
+    /// Google names its issuer with and without a final "/", lets no app
+    /// register itself, and gives a refresh token only when asked this way.
+    @Test func signsInToGoogleWithTheOwnersOwnApp() async throws {
+        let session = OAuthMock.session()
+        OAuthMock.install { request in
+            switch request.path {
+            case "/.well-known/oauth-protected-resource/mcp":
+                return .json(#"{"resource":"https://oauth-mcp.test/mcp","authorization_servers":["https://accounts.google.com/"],"scopes_supported":["mail.read","mail.send"]}"#)
+            case "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration":
+                return .json(#"{"issuer":"https://accounts.google.com","authorization_endpoint":"https://accounts.google.com/o/oauth2/v2/auth","token_endpoint":"https://oauth-mcp.test/token","code_challenge_methods_supported":["S256"]}"#)
+            case "/token":
+                return .json(#"{"access_token":"token-1","expires_in":3600,"refresh_token":"refresh-1"}"#)
+            default:
+                return .notFound
+            }
+        }
+        let store = MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore())
+        let authorizeURL = LockedBox<URL?>(nil)
+        let client = MCPUpstreamOAuthClient(
+            urlSession: session,
+            store: store,
+            openURL: { url in
+                authorizeURL.value = url
+                await Self.answerAuthorize(url, state: Self.query(url)["state"] ?? "")
+            },
+            signInTimeout: 10
+        )
+
+        let credential = try await client.signIn(
+            serverURL: Self.serverURL,
+            serverName: "Mail",
+            ownClient: MCPUpstreamOAuthOwnClient(clientID: "own-app", clientSecret: "own-secret", scopes: ["mail.read"])
+        )
+
+        let query = Self.query(try #require(authorizeURL.value))
+        #expect(query["client_id"] == "own-app")
+        #expect(query["redirect_uri"] == MCPUpstreamOAuthOwnClient.redirectURI)
+        #expect(query["scope"] == "mail.read")
+        #expect(query["access_type"] == "offline")
+        #expect(query["prompt"] == "consent")
+        #expect(credential.refreshToken == "refresh-1")
+        #expect(!OAuthMock.requests().contains { $0.path == "/register" })
     }
 
     /// Any process on this Mac can reach the listener. A callback with
@@ -856,6 +971,15 @@ private final class LockedBox<Value>: @unchecked Sendable {
     }
 }
 
+/// A Keychain that still gives out its one item and refuses every write.
+private struct ReadOnlyKeychain: KeychainSecretStoring {
+    let item: String
+
+    func read(account: String, interactive: Bool) throws -> String { item }
+    func write(_ secret: String, account: String) throws { throw KeychainSecretStoreError.keychain(errSecInteractionNotAllowed) }
+    func delete(account: String) {}
+}
+
 private struct OAuthCapturedRequest: @unchecked Sendable {
     let method: String
     let path: String
@@ -912,7 +1036,7 @@ private final class OAuthMock: URLProtocol, @unchecked Sendable {
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "oauth-mcp.test" ||
+        ["oauth-mcp.test", "accounts.google.com"].contains(request.url?.host) ||
             (request.url?.host == "127.0.0.1" && request.url?.port == MCPUpstreamOAuthTests.loopbackPort)
     }
 

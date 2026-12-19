@@ -30,13 +30,15 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
         case .notSupported(let name):
             "\(name) doesn't offer a sign-in MacRemote can complete: it published no OAuth metadata."
         case .insecureEndpoint(let endpoint):
-            "Sign-in refused: \(endpoint) is neither HTTPS nor an address on this Mac."
+            LocalMCPScanner.isLoopbackMCPURL(endpoint)
+                ? "Sign-in refused: the server sent MacRemote to \(endpoint), an address on this Mac."
+                : "Sign-in refused: \(endpoint) isn't an HTTPS address."
         case .invalidMetadata(let detail):
             "The server's sign-in metadata is incomplete: \(detail)"
         case .registrationFailed(let detail):
             "The server refused MacRemote's registration: \(detail)"
         case .needsOwnClient:
-            "This service doesn't let apps register themselves. Register one with the service, then enter its client ID here."
+            "This service doesn't let apps register themselves. Register one with the service, then enter its client ID in Sign-In Options…"
         case .authorizationDenied(let detail):
             "The sign-in was not approved: \(detail)"
         case .stateMismatch:
@@ -80,6 +82,8 @@ struct MCPUpstreamOAuthOwnClient: Codable, Equatable, Sendable {
 
     var clientID: String
     var clientSecret: String?
+    /// The permissions to ask for. Nil asks for what the server lists.
+    var scopes: [String]?
 }
 
 /// What MacRemote keeps after signing in to one upstream server: the client it
@@ -126,9 +130,21 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
     }
 
     /// Scheme and host are case-insensitive, and a trailing slash or fragment
-    /// never changes which server a token belongs to. A query does: services
-    /// use it to choose the project or the access a sign-in covers.
+    /// never changes which server a token belongs to, so "https://host/" is
+    /// "https://host". A query does: services use it to choose the project or
+    /// the access a sign-in covers.
     static func account(for serverURL: String) -> String {
+        account(for: serverURL, rootPath: "")
+    }
+
+    /// The name versions up to 1.6 gave an address with nothing but "/" for
+    /// a path. Nil for every other address.
+    private static func formerAccount(for serverURL: String) -> String? {
+        let former = account(for: serverURL, rootPath: "/")
+        return former == account(for: serverURL) ? nil : former
+    }
+
+    private static func account(for serverURL: String, rootPath: String) -> String {
         let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: trimmed) else {
             return trimmed
@@ -137,11 +153,38 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
         components.host = components.host?.lowercased()
         components.fragment = nil
         var path = components.path
-        while path.count > 1, path.hasSuffix("/") {
+        while path.hasSuffix("/") {
             path.removeLast()
         }
-        components.path = path
+        components.path = path.isEmpty ? rootPath : path
         return components.string ?? trimmed
+    }
+
+    /// Reads the saved item, under its former name when it has no other.
+    private func savedItem(for serverURL: String) throws -> String {
+        do {
+            return try keychain.read(account: Self.account(for: serverURL), interactive: false)
+        } catch KeychainSecretStoreError.keychain(errSecItemNotFound) {
+            guard let former = Self.formerAccount(for: serverURL) else {
+                throw KeychainSecretStoreError.keychain(errSecItemNotFound)
+            }
+            return try keychain.read(account: former, interactive: false)
+        }
+    }
+
+    private func write(_ credential: MCPUpstreamOAuthCredential, for serverURL: String) throws {
+        let data = try JSONEncoder().encode(credential)
+        try keychain.write(String(decoding: data, as: UTF8.self), account: Self.account(for: serverURL))
+        if let former = Self.formerAccount(for: serverURL) {
+            keychain.delete(account: former)
+        }
+    }
+
+    private func delete(for serverURL: String) {
+        keychain.delete(account: Self.account(for: serverURL))
+        if let former = Self.formerAccount(for: serverURL) {
+            keychain.delete(account: former)
+        }
     }
 
     func credential(for serverURL: String) -> MCPUpstreamOAuthCredential? {
@@ -156,7 +199,7 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
         }
         let raw: String
         do {
-            raw = try keychain.read(account: account, interactive: false)
+            raw = try savedItem(for: serverURL)
         } catch {
             // A locked Keychain says nothing about the sign-in; look again
             // next time.
@@ -177,10 +220,16 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
         credential(for: serverURL) != nil
     }
 
+    /// False while the Keychain won't open the saved sign-in. A token renewed
+    /// then could not be saved, and the server may already have ended the old
+    /// one.
+    func isUnlocked(for serverURL: String) -> Bool {
+        (try? savedItem(for: serverURL)) != nil
+    }
+
     func save(_ credential: MCPUpstreamOAuthCredential, for serverURL: String) throws {
         let account = Self.account(for: serverURL)
-        let data = try JSONEncoder().encode(credential)
-        try keychain.write(String(decoding: data, as: UTF8.self), account: account)
+        try write(credential, for: serverURL)
         lock.lock()
         cache[account] = credential
         knownAbsent.remove(account)
@@ -189,11 +238,24 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
 
     func remove(for serverURL: String) {
         let account = Self.account(for: serverURL)
-        keychain.delete(account: account)
+        delete(for: serverURL)
         lock.lock()
         cache[account] = nil
         knownAbsent.insert(account)
         lock.unlock()
+    }
+
+    /// Removes a sign-in the server refused, unless the owner has signed in
+    /// again since. Returns whether it was still the stored one.
+    func remove(_ refused: MCPUpstreamOAuthCredential, for serverURL: String) -> Bool {
+        let account = Self.account(for: serverURL)
+        return lock.withLock {
+            guard cache[account] == refused else { return false }
+            delete(for: serverURL)
+            cache[account] = nil
+            knownAbsent.insert(account)
+            return true
+        }
     }
 
     /// Saves a refreshed credential only if `previous` is still the stored
@@ -205,11 +267,12 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
         for serverURL: String
     ) throws -> Bool {
         let account = Self.account(for: serverURL)
-        let data = try JSONEncoder().encode(credential)
         return try lock.withLock {
             guard cache[account] == previous else { return false }
-            try keychain.write(String(decoding: data, as: UTF8.self), account: account)
+            // Kept even when the Keychain refuses it: the server may already
+            // have ended the sign-in it replaces.
             cache[account] = credential
+            try write(credential, for: serverURL)
             return true
         }
     }
@@ -366,7 +429,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         var resource = serverURL
         var scopes = [String]()
         for candidate in resourceCandidates {
-            guard let object = try await fetchJSON(candidate) else { continue }
+            guard let object = try await fetchJSON(candidate, serverURL: serverURL) else { continue }
             if let declared = object["resource"] as? String, !declared.isEmpty {
                 // RFC 9728 §3.3: a document that describes some other
                 // resource must not be used. Otherwise a server could have
@@ -385,7 +448,8 @@ struct MCPUpstreamOAuthClient: Sendable {
         for issuer in authorizationServers {
             guard let metadata = try await authorizationServerMetadata(
                 issuer: issuer,
-                mustNameThisIssuer: serverNamedItsIssuers
+                mustNameThisIssuer: serverNamedItsIssuers,
+                serverURL: serverURL
             ) else { continue }
             return MCPUpstreamOAuthServerMetadata(
                 resource: resource,
@@ -420,7 +484,8 @@ struct MCPUpstreamOAuthClient: Sendable {
     /// with a 401 (RFC 9728 §5.1). It is asked for first because some servers
     /// describe a different sign-in for each address query.
     private func challengedMetadataURL(serverURL: String) async -> String? {
-        guard let url = URL(string: serverURL), (try? Self.requireTrustworthy(serverURL)) != nil else { return nil }
+        guard let url = URL(string: serverURL),
+              (try? Self.requireTrustworthy(serverURL, serverURL: serverURL)) != nil else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 10
@@ -433,26 +498,30 @@ struct MCPUpstreamOAuthClient: Sendable {
             withJSONObject: MCPUpstreamProtocol.modernRequest(id: "challenge", method: "server/discover", params: [:])
         )
         guard let (_, response) = try? await send(request),
-              let http = response as? HTTPURLResponse, http.statusCode == 401,
-              let challenge = http.value(forHTTPHeaderField: "WWW-Authenticate"),
-              let match = challenge.firstMatch(of: /resource_metadata\s*=\s*"([^"]+)"/.ignoresCase()) else {
+              let http = response as? HTTPURLResponse, http.statusCode == 401 else {
             return nil
         }
-        return String(match.1)
+        return Self.metadataURL(in: http.value(forHTTPHeaderField: "WWW-Authenticate"))
+    }
+
+    private static func metadataURL(in challenge: String?) -> String? {
+        challenge?.firstMatch(of: /resource_metadata\s*=\s*"([^"]+)"/.ignoresCase()).map { String($0.1) }
     }
 
     /// True when a 401 from this server can be fixed by signing in.
-    func supportsSignIn(serverURL: String, resourceMetadataURL: String? = nil) async -> Bool {
-        (try? await discover(serverURL: serverURL, resourceMetadataURL: resourceMetadataURL)) != nil
+    /// `challenge` is the `WWW-Authenticate` header that came with it.
+    func supportsSignIn(serverURL: String, challenge: String? = nil) async -> Bool {
+        (try? await discover(serverURL: serverURL, resourceMetadataURL: Self.metadataURL(in: challenge))) != nil
     }
 
     /// Fetches the metadata of one authorization server. Nothing it returns
     /// needs checking again: the document names the issuer that was asked
     /// for, and every endpoint that will receive a code, a token, or the
-    /// registration is HTTPS or on this Mac.
+    /// registration passed `requireTrustworthy`.
     private func authorizationServerMetadata(
         issuer: String,
-        mustNameThisIssuer: Bool
+        mustNameThisIssuer: Bool,
+        serverURL: String
     ) async throws -> MCPUpstreamOAuthServerMetadata? {
         guard let issuerURL = URL(string: issuer), let origin = Self.origin(of: issuerURL) else {
             return nil
@@ -468,7 +537,7 @@ struct MCPUpstreamOAuthClient: Sendable {
 
         var otherIssuer: String?
         for candidate in candidates {
-            guard let object = try await fetchJSON(candidate) else { continue }
+            guard let object = try await fetchJSON(candidate, serverURL: serverURL) else { continue }
             // RFC 8414 §3.3: the document must name the issuer it was fetched
             // for. One that names another describes a different authorization
             // server, for example another tenant on the same host. The rule
@@ -488,7 +557,7 @@ struct MCPUpstreamOAuthClient: Sendable {
             }
             let registrationEndpoint = object["registration_endpoint"] as? String
             for endpoint in [authorizationEndpoint, tokenEndpoint, registrationEndpoint].compactMap({ $0 }) {
-                try Self.requireTrustworthy(endpoint)
+                try Self.requireTrustworthy(endpoint, serverURL: serverURL)
             }
             return MCPUpstreamOAuthServerMetadata(
                 resource: "",
@@ -573,8 +642,16 @@ struct MCPUpstreamOAuthClient: Sendable {
             URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "resource", value: metadata.resource)
         ]
-        if !metadata.scopesSupported.isEmpty {
-            items.append(URLQueryItem(name: "scope", value: metadata.scopesSupported.joined(separator: " ")))
+        let scopes = ownClient?.scopes ?? metadata.scopesSupported
+        if !scopes.isEmpty {
+            items.append(URLQueryItem(name: "scope", value: scopes.joined(separator: " ")))
+        }
+        if authorize?.host?.lowercased() == "accounts.google.com" {
+            // Google issues a refresh token only when it is asked this way.
+            items += [
+                URLQueryItem(name: "access_type", value: "offline"),
+                URLQueryItem(name: "prompt", value: "consent")
+            ]
         }
         authorize?.queryItems = items
         guard let authorizeURL = authorize?.url else {
@@ -613,7 +690,8 @@ struct MCPUpstreamOAuthClient: Sendable {
                 "code_verifier": verifier,
                 "resource": metadata.resource
             ],
-            as: registration
+            as: registration,
+            serverURL: serverURL
         )
         let credential = try Self.credential(
             from: token,
@@ -647,7 +725,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         if let resource = current.resource {
             fields["resource"] = resource
         }
-        let token = try await postForm(current.tokenEndpoint, fields: fields, as: registration)
+        let token = try await postForm(current.tokenEndpoint, fields: fields, as: registration, serverURL: serverURL)
         let metadata = MCPUpstreamOAuthServerMetadata(
             resource: current.resource ?? serverURL,
             issuer: current.issuer,
@@ -706,6 +784,7 @@ struct MCPUpstreamOAuthClient: Sendable {
     /// token, or the server refused it. A refresh that failed because the
     /// network or the server did throws and leaves the sign-in alone.
     func refreshRejectedSignIn(serverURL: String, serverName: String) async throws {
+        let refused = store.credential(for: serverURL)
         do {
             if try await refresh(serverURL: serverURL) != nil {
                 return
@@ -713,7 +792,10 @@ struct MCPUpstreamOAuthClient: Sendable {
         } catch MCPUpstreamOAuthError.tokenExchangeFailed, MCPUpstreamOAuthError.insecureEndpoint {
             // Fall through: this sign-in cannot be refreshed.
         }
-        forget(serverURL: serverURL)
+        if let refused, !store.remove(refused, for: serverURL), store.isSignedIn(serverURL) {
+            // The owner signed in again meanwhile: that is the one to use.
+            return
+        }
         throw MCPUpstreamOAuthError.signInRequired(serverName: serverName)
     }
 
@@ -728,7 +810,8 @@ struct MCPUpstreamOAuthClient: Sendable {
             _ = try? await postForm(
                 revocation,
                 fields: ["token": token, "token_type_hint": kind],
-                as: Registration(credential)
+                as: Registration(credential),
+                serverURL: serverURL
             )
         }
     }
@@ -811,9 +894,10 @@ struct MCPUpstreamOAuthClient: Sendable {
     private func postForm(
         _ endpoint: String,
         fields: [String: String],
-        as registration: Registration
+        as registration: Registration,
+        serverURL: String
     ) async throws -> [String: Any] {
-        try Self.requireTrustworthy(endpoint)
+        try Self.requireTrustworthy(endpoint, serverURL: serverURL)
         guard let url = URL(string: endpoint) else {
             throw MCPUpstreamOAuthError.invalidMetadata("\(endpoint) is not a valid URL.")
         }
@@ -868,7 +952,15 @@ struct MCPUpstreamOAuthClient: Sendable {
         previous: MCPUpstreamOAuthCredential?
     ) throws -> MCPUpstreamOAuthCredential {
         guard let accessToken = token["access_token"] as? String, !accessToken.isEmpty else {
-            throw MCPUpstreamOAuthError.tokenExchangeFailed("the response carried no access_token.")
+            // Some services, GitHub and Slack among them, refuse with status
+            // 200 and an error. A reply with neither says nothing about the
+            // sign-in, so it must not read as a refusal.
+            if let error = token["error"] as? String {
+                throw MCPUpstreamOAuthError.tokenExchangeFailed(
+                    [error, token["error_description"] as? String].compactMap { $0 }.joined(separator: ": ")
+                )
+            }
+            throw MCPUpstreamOAuthError.serverUnavailable("its reply had no access token.")
         }
         if let type = token["token_type"] as? String, type.caseInsensitiveCompare("Bearer") != .orderedSame {
             throw MCPUpstreamOAuthError.tokenExchangeFailed("unsupported token type \(type).")
@@ -893,9 +985,9 @@ struct MCPUpstreamOAuthClient: Sendable {
 
     // MARK: Helpers
 
-    private func fetchJSON(_ urlString: String) async throws -> [String: Any]? {
+    private func fetchJSON(_ urlString: String, serverURL: String) async throws -> [String: Any]? {
         guard let url = URL(string: urlString) else { return nil }
-        try Self.requireTrustworthy(urlString)
+        try Self.requireTrustworthy(urlString, serverURL: serverURL)
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -924,26 +1016,23 @@ struct MCPUpstreamOAuthClient: Sendable {
         }
     }
 
-    /// Sign-in endpoints must be HTTPS, or plain HTTP only on this Mac. Tokens
-    /// never travel in the clear to another machine.
-    static func requireTrustworthy(_ endpoint: String) throws {
-        guard let url = URL(string: endpoint), let host = url.host?.lowercased() else {
+    /// A sign-in endpoint must be HTTPS, or plain HTTP only on this Mac, so
+    /// tokens never travel in the clear to another machine. A server that is
+    /// not on this Mac has no business sending MacRemote to an address here:
+    /// it could reach a service meant only for this Mac.
+    static func requireTrustworthy(_ endpoint: String, serverURL: String) throws {
+        guard let url = URL(string: endpoint), url.host != nil else {
             throw MCPUpstreamOAuthError.insecureEndpoint(endpoint)
         }
-        switch url.scheme?.lowercased() {
-        case "https":
-            return
-        case "http" where isLoopbackHost(host):
-            return
-        default:
+        let isOnThisMac = LocalMCPScanner.isLoopbackMCPURL(endpoint)
+        let isTrustworthy = switch url.scheme?.lowercased() {
+        case "https": !isOnThisMac || LocalMCPScanner.isLoopbackMCPURL(serverURL)
+        case "http": isOnThisMac && LocalMCPScanner.isLoopbackMCPURL(serverURL)
+        default: false
+        }
+        guard isTrustworthy else {
             throw MCPUpstreamOAuthError.insecureEndpoint(endpoint)
         }
-    }
-
-    /// "localhost" or a loopback address. An address has to parse as one: a
-    /// prefix test would also accept a hostname such as "127.example.com".
-    static func isLoopbackHost(_ host: String) -> Bool {
-        host == "localhost" || host == "::1" || host == "[::1]" || IPv4Address(host)?.isLoopback == true
     }
 
     /// True when a declared resource is this server or a parent path on the

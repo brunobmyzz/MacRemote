@@ -3,15 +3,18 @@ import Foundation
 actor MCPHTTPBridgeClient {
     private let urlSession: URLSession
     private let oauth: MCPUpstreamOAuthClient
+    private let accessStore: MCPServerAccessStore
     private let maximumResponseBytes: Int
     private var sessions: [String: MCPBridgeConnection] = [:]
 
     init(
         urlSession: URLSession = PrivateNetworkSession.shared,
         oauthStore: MCPUpstreamOAuthStore = .shared,
+        accessStore: MCPServerAccessStore = .shared,
         maximumResponseBytes: Int = MCPHTTPResponseBody.maximumBytes
     ) {
         self.urlSession = urlSession
+        self.accessStore = accessStore
         self.maximumResponseBytes = maximumResponseBytes
         // Bridge calls only read or refresh a stored sign-in; the browser flow
         // belongs to AppModel, so this client never opens a URL.
@@ -70,7 +73,12 @@ actor MCPHTTPBridgeClient {
             if Task.isCancelled {
                 throw CancellationError()
             }
-            let stderr = cappedString(from: error.localizedDescription, limit: tool.outputByteLimit)
+            let failure = MCPServerAccessError.connectionFailure(
+                error,
+                serverName: bridge.serverName,
+                serverURL: bridge.serverURL
+            ) ?? error
+            let stderr = cappedString(from: failure.localizedDescription, limit: tool.outputByteLimit)
             return ToolExecutionOutcome(
                 toolID: tool.id,
                 toolName: tool.name,
@@ -80,7 +88,8 @@ actor MCPHTTPBridgeClient {
                 duration: Date().timeIntervalSince(started),
                 timedOut: Self.isTimeout(error),
                 truncatedStdout: false,
-                truncatedStderr: stderr.truncated
+                truncatedStderr: stderr.truncated,
+                needsSignIn: LocalMCPScanner.isSignInRequired(error)
             )
         }
     }
@@ -120,8 +129,11 @@ actor MCPHTTPBridgeClient {
                 sessionKey: key,
                 relay: relay
             )
-        } catch MCPHTTPBridgeError.httpStatus(401, _) {
+        } catch MCPHTTPBridgeError.httpStatus(401, _, _) {
             sessions[key] = nil
+            if bridge.headers.contains(where: \.isSavedAPIKey) {
+                throw MCPServerAccessError.keyRefused(serverName: bridge.serverName)
+            }
             if bridge.headers.contains(where: \.isUpstreamOAuth) {
                 try await oauth.refreshRejectedSignIn(
                     serverURL: bridge.serverURL,
@@ -130,14 +142,23 @@ actor MCPHTTPBridgeClient {
             }
             resolvedBaseHeaders = try await resolvedHeaders(for: bridge)
             key = sessionKey(for: bridge, resolvedHeaders: resolvedBaseHeaders)
-            return try await callOnce(
-                bridge: bridge,
-                parameters: parameters,
-                timeoutSeconds: timeoutSeconds,
-                baseHeaders: resolvedBaseHeaders,
-                sessionKey: key,
-                relay: relay
-            )
+            do {
+                return try await callOnce(
+                    bridge: bridge,
+                    parameters: parameters,
+                    timeoutSeconds: timeoutSeconds,
+                    baseHeaders: resolvedBaseHeaders,
+                    sessionKey: key,
+                    relay: relay
+                )
+            } catch MCPHTTPBridgeError.httpStatus(401, let body, let challenge) {
+                // Some services list their tools to anyone and ask for a
+                // sign-in only when one is called.
+                guard await oauth.supportsSignIn(serverURL: bridge.serverURL, challenge: challenge) else {
+                    throw MCPHTTPBridgeError.httpStatus(401, body)
+                }
+                throw MCPUpstreamOAuthError.signInRequired(serverName: bridge.serverName)
+            }
         } catch MCPHTTPBridgeError.legacySessionRejected {
             sessions[key] = nil
             return try await callOnce(
@@ -206,7 +227,7 @@ actor MCPHTTPBridgeClient {
                 payload: payload,
                 timeoutSeconds: timeoutSeconds
             )
-        } catch MCPHTTPBridgeError.httpStatus(404, let body) {
+        } catch MCPHTTPBridgeError.httpStatus(404, let body, _) {
             if case .legacy = connection {
                 throw MCPHTTPBridgeError.legacySessionRejected(body)
             }
@@ -314,7 +335,7 @@ actor MCPHTTPBridgeClient {
                 ),
                 timeoutSeconds: timeoutSeconds
             )
-        } catch MCPHTTPBridgeError.httpStatus(let status, let body) {
+        } catch MCPHTTPBridgeError.httpStatus(let status, let body, _) {
             throw MCPHTTPBridgeError.followUpHTTPStatus(status, body)
         }
         if let error = response["error"] as? [String: Any] {
@@ -445,7 +466,7 @@ actor MCPHTTPBridgeClient {
             }
             return try MCPUpstreamProtocol.classifyDiscoverResponse(object)
         default:
-            throw MCPHTTPBridgeError.httpStatus(response.statusCode, response.bodySnippet)
+            throw statusError(response, bridge: bridge)
         }
     }
 
@@ -465,7 +486,7 @@ actor MCPHTTPBridgeClient {
             timeoutSeconds: timeoutSeconds
         )
         guard (200..<300).contains(response.statusCode) else {
-            throw MCPHTTPBridgeError.httpStatus(response.statusCode, response.bodySnippet)
+            throw statusError(response, bridge: bridge)
         }
         if response.data.isEmpty, allowsEmptyResponse {
             return ["_headers": response.headers]
@@ -475,6 +496,16 @@ actor MCPHTTPBridgeClient {
         }
         object["_headers"] = response.headers
         return object
+    }
+
+    private func statusError(_ response: MCPHTTPBridgeResponse, bridge: MCPBridgeConfiguration) -> any Error {
+        let challenge = headerValue(named: "WWW-Authenticate", in: response.headers)
+        return MCPServerAccessError.missingPermission(
+            status: response.statusCode,
+            challenge: challenge,
+            serverName: bridge.serverName,
+            headers: bridge.headers
+        ) ?? MCPHTTPBridgeError.httpStatus(response.statusCode, response.bodySnippet, challenge: challenge)
     }
 
     private func sendJSONRPC(
@@ -506,7 +537,8 @@ actor MCPHTTPBridgeClient {
         let (data, urlResponse) = try await MCPHTTPResponseBody.data(
             for: request,
             session: urlSession,
-            maximumBytes: maximumResponseBytes
+            maximumBytes: maximumResponseBytes,
+            savedKey: accessStore.sentAPIKey(for: bridge.serverURL)
         )
         guard let response = urlResponse as? HTTPURLResponse else {
             throw MCPHTTPBridgeError.invalidResponse("missing HTTP response")
@@ -545,6 +577,8 @@ actor MCPHTTPBridgeClient {
                     throw MCPUpstreamOAuthError.signInRequired(serverName: bridge.serverName)
                 }
                 value = token
+            case .savedKey:
+                value = try accessStore.apiKeyHeaderValue(for: bridge.serverURL, serverName: bridge.serverName)
             }
             headers[header.name] = (source.prefix ?? "") + value
         }
@@ -696,7 +730,7 @@ private struct MCPHTTPBridgeResponse {
 
 private enum MCPHTTPBridgeError: LocalizedError {
     case timedOut(TimeInterval)
-    case httpStatus(Int, String)
+    case httpStatus(Int, String, challenge: String? = nil)
     /// A refusal after the first `tools/call`, which is never retried.
     case followUpHTTPStatus(Int, String)
     case legacySessionRejected(String)
@@ -708,7 +742,7 @@ private enum MCPHTTPBridgeError: LocalizedError {
         switch self {
         case .timedOut(let seconds):
             return "Upstream MCP server did not finish answering within the \(seconds.formatted())-second limit."
-        case .httpStatus(let status, let body), .followUpHTTPStatus(let status, let body):
+        case .httpStatus(let status, let body, _), .followUpHTTPStatus(let status, let body):
             let detail = body.trimmingCharacters(in: .whitespacesAndNewlines)
             return detail.isEmpty ? "Upstream MCP server returned HTTP \(status)." : "Upstream MCP server returned HTTP \(status): \(detail)"
         case .legacySessionRejected(let body):

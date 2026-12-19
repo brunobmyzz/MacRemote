@@ -45,38 +45,40 @@ struct MCPStdioBridgeClient: Sendable {
                 timeoutSeconds: timeoutSeconds
             )
 
-            let toolsResponse = try Self.request(
-                session: session,
-                connection: connection,
-                id: "tools",
-                method: "tools/list",
-                params: [:],
-                timeoutSeconds: timeoutSeconds
-            )
-            if let error = toolsResponse["error"] {
-                throw MCPStdioBridgeError.jsonRPCError(Self.serializedJSON(error))
+            var collector = MCPUpstreamToolCollector()
+            while let params = collector.nextParams {
+                let toolsResponse = try Self.request(
+                    session: session,
+                    connection: connection,
+                    id: "tools",
+                    method: "tools/list",
+                    params: params,
+                    timeoutSeconds: timeoutSeconds
+                )
+                if let error = toolsResponse["error"] {
+                    throw MCPStdioBridgeError.jsonRPCError(Self.serializedJSON(error))
+                }
+                switch connection {
+                case .modern:
+                    try collector.receive(try MCPUpstreamProtocol.completeResult(from: toolsResponse))
+                case .legacy:
+                    try collector.receive(toolsResponse["result"] as? [String: Any] ?? [:])
+                }
             }
-
-            let toolsResult: [String: Any]
-            switch connection {
-            case .modern:
-                toolsResult = try MCPUpstreamProtocol.completeResult(from: toolsResponse)
-            case .legacy:
-                toolsResult = toolsResponse["result"] as? [String: Any] ?? [:]
-            }
-            let listed = toolsResult["tools"] as? [[String: Any]] ?? []
-            let tools = listed.compactMap { object -> LocalMCPToolSummary? in
+            let tools = collector.tools.compactMap { object -> LocalMCPToolSummary? in
                 guard MCPUpstreamProtocol.isValidModernHTTPToolInputSchema(object["inputSchema"]) else {
                     return nil
                 }
                 return Self.toolSummary(from: object)
             }
             let usable = Set(tools.map(\.name))
+            let skills = try? Self.upstreamSkills(session: session, connection: connection, timeoutSeconds: timeoutSeconds)
             return LocalMCPProbeResult(
                 serverInfo: Self.serverInfo(from: connection.serverInfo),
                 tools: tools,
-                skills: Self.upstreamSkills(session: session, connection: connection, timeoutSeconds: timeoutSeconds),
-                skippedToolNames: listed.compactMap { $0["name"] as? String }.filter { !usable.contains($0) }
+                skills: skills ?? [],
+                skillsReadFailed: skills == nil,
+                skippedToolNames: collector.tools.compactMap { $0["name"] as? String }.filter { !usable.contains($0) }
             )
         }
     }
@@ -84,35 +86,32 @@ struct MCPStdioBridgeClient: Sendable {
     /// The server's skills when it declares the Skills extension on
     /// 2026-07-28 (SPEC D84), read on the connection the probe already
     /// holds. Skills are optional, so the whole read has its own short
-    /// deadline; a slow or failed read costs only the skills, never the probe.
+    /// deadline; a slow or failed read must cost only the skills, never the
+    /// probe.
     private static func upstreamSkills(
         session: MCPStdioSession,
         connection: MCPStdioUpstreamConnection,
         timeoutSeconds: TimeInterval
-    ) -> [MCPUpstreamSkill] {
+    ) throws -> [MCPUpstreamSkill] {
         guard case .modern(_, let extensions) = connection,
               extensions.contains(MCPUpstreamSkillCollector.extensionIdentifier) else {
             return []
         }
         let deadline = Date().addingTimeInterval(min(timeoutSeconds, MCPUpstreamSkillCollector.readDeadlineSeconds))
         var collector = MCPUpstreamSkillCollector()
-        do {
-            while let next = collector.nextRequest() {
-                let remaining = deadline.timeIntervalSinceNow
-                guard remaining > 0 else { return [] }
-                try collector.receive(request(
-                    session: session,
-                    connection: connection,
-                    id: "skills-\(UUID().uuidString)",
-                    method: next.method,
-                    params: next.params,
-                    timeoutSeconds: remaining
-                ))
-            }
-            return collector.skills
-        } catch {
-            return []
+        while let next = collector.nextRequest() {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { throw DeadlineExceeded() }
+            try collector.receive(request(
+                session: session,
+                connection: connection,
+                id: "skills-\(UUID().uuidString)",
+                method: next.method,
+                params: next.params,
+                timeoutSeconds: remaining
+            ))
         }
+        return collector.skills
     }
 
     /// Runs one whole exchange with a server on a thread of its own, because
@@ -401,7 +400,7 @@ struct MCPStdioBridgeClient: Sendable {
                     value = try jsonFileValue(source: source, variableName: variable.name)
                 case .tomlFile:
                     value = try tomlFileValue(source: source, variableName: variable.name)
-                case .oauth:
+                case .oauth, .savedKey:
                     // Sign-in tokens are HTTP headers only; a stdio server never
                     // receives them through its environment.
                     throw MCPStdioBridgeError.missingEnvironment(variable.name)

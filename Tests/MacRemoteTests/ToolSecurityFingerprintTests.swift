@@ -45,6 +45,33 @@ struct ToolSecurityFingerprintTests {
         }
     }
 
+    /// Tools and fingerprints written by MacRemote 1.6, before a bridged
+    /// header could name a saved key. Updating the app must read them back
+    /// unchanged, or every Always Allow would be lost.
+    @Test func toolsSavedByVersion16KeepTheirFingerprints() throws {
+        let saved = Data(Self.toolsSavedByVersion16.utf8)
+
+        let tools = try JSONDecoder().decode([ToolDefinition].self, from: saved)
+
+        #expect(Dictionary(uniqueKeysWithValues: tools.map { ($0.id, $0.securityFingerprint) }) == [
+            "notes_signed_in": "b29ec0b8a5eca52b98fa12338d7faa9c81afe01446f24e1ce1b3d398fb5f35f2",
+            "notes_root": "3716df0dfe156c55f2d8506b98dad90b34a8a45fb76b7d1cdbcf98aafd30f116",
+            "notes_sources": "dd4648cffef58d78f2d2c4c30e7e8e2926a1e8aeafaeee87e22e711770d4f33b",
+            "notes_stdio": "e6aaa324264a9fea7e5551b2f738c69d521e3973107d97f617b3efd85c4d09fd",
+            "echo_run": "0393ac3f438f4f81d71d5bf3bd318f76389288ce8f43ed5eb518640be1804de6"
+        ])
+        let original = try #require(JSONSerialization.jsonObject(with: saved) as? NSArray)
+        #expect(try JSONSerialization.jsonObject(with: JSONEncoder().encode(tools)) as? NSArray == original)
+    }
+
+    private static let toolsSavedByVersion16 = #"""
+        [{"approvalPolicy":"standard","argumentPattern":[],"backend":"mcpHTTPBridge","capability":"readOnly","category":"utilities","executablePath":"","id":"notes_signed_in","mcpBridge":{"discoverySource":"macremote","discoverySourcePath":"/fake/mcp-servers.json","headers":[{"name":"Authorization","valueSource":{"kind":"oauth","prefix":"Bearer "}}],"inputSchema":{"properties":{"query":{"type":"string"}},"type":"object"},"protocolVersion":"2025-11-25","serverIdentity":"macremote:notes","serverName":"notes","serverURL":"http://127.0.0.1:8934/mcp","toolDescription":"Search notes.","toolName":"search"},"name":"Notes: Search","origin":"userDefined","outputByteLimit":1048576,"parameters":[],"permissionEpoch":"epoch-notes_signed_in","permissionRequirements":[],"summary":"Search notes.","timeoutSeconds":60},
+        {"approvalPolicy":"standard","argumentPattern":[],"backend":"mcpHTTPBridge","capability":"readOnly","category":"utilities","executablePath":"","id":"notes_root","mcpBridge":{"discoverySource":"macremote","discoverySourcePath":"/fake/mcp-servers.json","headers":[{"name":"Authorization","valueSource":{"kind":"oauth","prefix":"Bearer "}}],"inputSchema":{"properties":{"query":{"type":"string"}},"type":"object"},"protocolVersion":"2025-11-25","serverIdentity":"macremote:notes","serverName":"notes","serverURL":"http://127.0.0.1:8934/","toolDescription":"Search notes.","toolName":"search"},"name":"Notes: Search","origin":"userDefined","outputByteLimit":1048576,"parameters":[],"permissionEpoch":"epoch-notes_root","permissionRequirements":[],"summary":"Search notes.","timeoutSeconds":60},
+        {"approvalPolicy":"standard","argumentPattern":[],"backend":"mcpHTTPBridge","capability":"readOnly","category":"utilities","executablePath":"","id":"notes_sources","mcpBridge":{"discoverySource":"macremote","discoverySourcePath":"/fake/mcp-servers.json","headers":[{"name":"X-Plain","value":"one"},{"name":"X-Env","valueSource":{"environmentKey":"NOTES_TOKEN","kind":"environment","prefix":"Bearer "}},{"name":"X-File","valueSource":{"filePath":"~/.notes.json","keyPath":["a","b"],"kind":"jsonFile"}}],"inputSchema":{"properties":{"query":{"type":"string"}},"type":"object"},"protocolVersion":"2025-11-25","serverIdentity":"macremote:notes","serverName":"notes","serverURL":"http://localhost:9000/mcp","toolDescription":"Search notes.","toolName":"search"},"name":"Notes: Search","origin":"userDefined","outputByteLimit":1048576,"parameters":[],"permissionEpoch":"epoch-notes_sources","permissionRequirements":[],"summary":"Search notes.","timeoutSeconds":60},
+        {"approvalPolicy":"standard","argumentPattern":[],"backend":"mcpStdioBridge","capability":"write","category":"utilities","executablePath":"","id":"notes_stdio","mcpStdioBridge":{"args":["serve"],"command":"/usr/bin/true","environment":[{"name":"TOKEN","value":"two"}],"protocolVersion":"2025-06-18","serverName":"notes","startupTimeoutSeconds":30,"toolName":"search"},"name":"Search","origin":"userDefined","outputByteLimit":1024,"parameters":[],"permissionEpoch":"epoch-stdio","permissionRequirements":[],"summary":"Search.","timeoutSeconds":60},
+        {"approvalPolicy":"standard","argumentPattern":["{args}"],"backend":"process","capability":"write","category":"utilities","executablePath":"/bin/echo","id":"echo_run","name":"Run Echo","origin":"userDefined","outputByteLimit":1024,"parameters":[{"kind":"stringArray","maximumLength":4096,"name":"args","required":false,"title":"Arguments"}],"permissionEpoch":"epoch-echo","permissionRequirements":[],"summary":"Run echo.","timeoutSeconds":10}]
+        """#
+
     @Test func stdioStartupTimeoutChangesFingerprint() {
         #expect(
             stdioBridgeTool(startupTimeoutSeconds: 5).securityFingerprint !=

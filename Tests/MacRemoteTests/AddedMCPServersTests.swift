@@ -107,20 +107,68 @@ struct AddedMCPServersTests {
         #expect(throws: problem) { try AddedMCPServers.commandItems(from: line) }
     }
 
-    @Test("Only an address on this Mac is accepted")
-    func addressMustBeOnThisMac() throws {
-        for address in ["http://127.0.0.1:8000/mcp", "http://localhost:3000/mcp", "https://[::1]:8443/mcp"] {
+    @Test("An address is HTTPS, or HTTP on this Mac, with no user name or password", arguments: [
+        ("http://127.0.0.1:8000/mcp", nil),
+        ("http://localhost:3000/mcp", nil),
+        ("https://[::1]:8443/mcp", nil),
+        ("https://mcp.example.com/mcp", nil),
+        ("http://mcp.example.com/mcp", .addressNeedsHTTPS),
+        ("http://127.0.0.1.example.com/mcp", .addressNeedsHTTPS),
+        ("https://owner:secret@mcp.example.com/mcp", .addressHasCredentials),
+        ("ftp://127.0.0.1/mcp", .addressNotWeb),
+    ] as [(String, AddedMCPServers.Problem?)])
+    func addressRule(address: String, problem: AddedMCPServers.Problem?) throws {
+        if let problem {
+            #expect(throws: problem) { try AddedMCPServers.address(from: address) }
+        } else {
             #expect(try AddedMCPServers.address(from: address) == address)
         }
-        #expect(throws: AddedMCPServers.Problem.addressNotOnThisMac("127.0.0.1.example.com")) {
-            try AddedMCPServers.address(from: "https://127.0.0.1.example.com/mcp")
+    }
+
+    @Test("MacRemote's own addresses are refused, under any name this Mac has", arguments: [
+        ("http://localhost:8787/mcp", true),
+        ("http://127.0.0.1:8788/mcp", false),
+        ("https://Remote.example.com/other", true),
+        ("https://remote.example.com:8443/mcp", false),
+        ("https://mac.tail0000.ts.net:8443/mcp", true),
+    ])
+    func ownAddress(address: String, isOwn: Bool) {
+        let own = ["http://127.0.0.1:8787/mcp", "https://remote.example.com", "https://mac.tail0000.ts.net:8443"]
+        if isOwn {
+            #expect(throws: AddedMCPServers.Problem.addressIsMacRemote) {
+                try AddedMCPServers.address(from: address, macRemoteAddresses: own)
+            }
+        } else {
+            #expect(throws: Never.self) { try AddedMCPServers.address(from: address, macRemoteAddresses: own) }
         }
-        #expect(throws: AddedMCPServers.Problem.addressNotOnThisMac("mcp.example.com")) {
-            try AddedMCPServers.address(from: "https://mcp.example.com/mcp")
+    }
+
+    @Test("An address already in the list is refused by the name of its server")
+    func duplicateAddress() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let list = AddedMCPServers(homeDirectory: home)
+        try list.add(name: "Notion", server: .address("https://mcp.example.com"))
+
+        #expect(try list.serverName(at: "https://MCP.example.com/") == "Notion")
+        #expect(throws: AddedMCPServers.Problem.duplicateAddress(serverName: "Notion")) {
+            try list.add(name: "Notes", server: .address("https://MCP.example.com/"))
         }
-        #expect(throws: AddedMCPServers.Problem.addressNotWeb) {
-            try AddedMCPServers.address(from: "ftp://127.0.0.1/mcp")
+        try list.add(name: "Work", server: .address("https://mcp.example.com/?workspace=work"))
+        #expect(try list.names() == ["Notion", "Work"])
+    }
+
+    @Test("An API key's header and text are checked before they are saved")
+    func apiKeyInput() throws {
+        #expect(try AddedMCPServers.apiKeyHeader(from: " X-API-Key ") == "X-API-Key")
+        for name in ["", "X API Key", "X-Key:", "host", "Content-Length", "Cookie", "MCP-Session-Id", "Mcp-Param-Region"] {
+            #expect(throws: AddedMCPServers.Problem.headerName) { try AddedMCPServers.apiKeyHeader(from: name) }
         }
+        #expect(try AddedMCPServers.apiKey(from: "key-1\n", prefix: "Bearer ") == .apiKey("key-1", prefix: "Bearer "))
+        #expect(throws: AddedMCPServers.Problem.apiKeyHasLineBreak) {
+            try AddedMCPServers.apiKey(from: "key-1\r\nX-Other: 1", prefix: "")
+        }
+        #expect(throws: AddedMCPServers.Problem.apiKeyMissing) { try AddedMCPServers.apiKey(from: " ", prefix: "Bearer ") }
     }
 
     // MARK: Scanning

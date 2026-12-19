@@ -2892,6 +2892,58 @@ struct LocalMCPServerTests {
         }
     }
 
+    /// A bridged tool keeps only the start of its server's description as its
+    /// summary. Apps get all of it, unless the owner wrote their own.
+    @Test func aBridgedToolServesItsWholeDescription() async throws {
+        let description = String(repeating: "Searches every page. ", count: 60) + "Use query syntax."
+        func tool(_ id: String, summary: String, description: String) -> ToolDefinition {
+            ToolDefinition(
+                id: id,
+                permissionEpoch: "epoch",
+                name: id,
+                summary: summary,
+                executablePath: "",
+                argumentPattern: [],
+                parameters: [],
+                capability: .readOnly,
+                timeoutSeconds: 5,
+                outputByteLimit: 1024,
+                origin: .userDefined,
+                backend: .mcpHTTPBridge,
+                mcpBridge: MCPBridgeConfiguration(
+                    serverName: "Docs",
+                    serverURL: "https://mcp.example.com/mcp",
+                    toolName: "search",
+                    toolDescription: description
+                )
+            )
+        }
+        let endless = String(repeating: "x", count: 20_000)
+        let coordinator = OAuthCoordinator()
+        let server = LocalMCPServer(
+            instanceID: "test-instance",
+            tools: [
+                tool("docs_search", summary: String(description.prefix(600)), description: description),
+                tool("docs_own_words", summary: "My words.", description: description),
+                tool("docs_endless", summary: String(endless.prefix(600)), description: endless)
+            ],
+            authCoordinator: coordinator,
+            toolExecutor: FakeToolExecutor()
+        )
+        let port = try server.start()
+        defer { server.stop() }
+        let base = URL(string: "http://127.0.0.1:\(port)")!
+        try await waitForServerReady(base: base)
+        let accessToken = try await authorizedAccessToken(base: base, coordinator: coordinator, server: server)
+
+        let served = try await toolsList(base: base, accessToken: accessToken).compactMap { $0["description"] as? String }
+
+        #expect(served.count == 3)
+        #expect(served[0].hasPrefix(description))
+        #expect(served[1].hasPrefix("My words. "))
+        #expect(served[2].prefix { $0 == "x" }.count == 8_192)
+    }
+
     @Test func mcpBridgeToolExposesUpstreamSchemaAndForwardsJSONArguments() async throws {
         let bridgeTool = ToolDefinition(
             id: "mcp_paste_search",

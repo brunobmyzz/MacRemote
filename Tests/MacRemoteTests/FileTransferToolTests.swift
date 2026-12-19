@@ -732,6 +732,36 @@ struct FileTransferToolTests {
         ])
     }
 
+    /// A server on another computer can't read this Mac's files, so a path in
+    /// its arguments is its own. One at an address on this Mac can.
+    @Test(arguments: [("https://mcp.example.com/mcp", true), ("http://127.0.0.1:8000/mcp", false), ("https://localhost:8443/mcp", false)])
+    func aRemoteServersArgumentsAreNotJudgedAsPathsOnThisMac(serverURL: String, isRemote: Bool) throws {
+        let (home, policy) = try makeHomeWithDocumentsAllowed()
+        let reader = ToolDefinition(
+            id: "repo_read",
+            name: "Repo: Read",
+            summary: "Reads a file in a repository.",
+            executablePath: "",
+            argumentPattern: [],
+            parameters: [],
+            capability: .readOnly,
+            timeoutSeconds: 5,
+            outputByteLimit: 4096,
+            origin: .userDefined,
+            backend: .mcpHTTPBridge,
+            mcpBridge: MCPBridgeConfiguration(serverName: "Repo", serverURL: serverURL, toolName: "read")
+        )
+        let executor = ConfiguredToolExecutor(tools: [reader], environment: [:], fileTransferPolicy: policy)
+        let parameters: [String: ToolArgumentValue] = ["path": .string(home.appendingPathComponent(".ssh/config").path)]
+
+        #expect(reader.mcpBridgeRemoteHost == (isRemote ? "mcp.example.com" : nil))
+        if isRemote {
+            try executor.validate(toolID: reader.id, parameters: parameters)
+        } else {
+            #expect(throws: ToolValidationError.self) { try executor.validate(toolID: reader.id, parameters: parameters) }
+        }
+    }
+
     /// jq's module directives read files by name, inside a value that does
     /// not look like a path.
     @Test func aJQToolThatRunsUnaskedRefusesModuleLoading() throws {
