@@ -1028,7 +1028,8 @@ consumed); handles come from `ToolCallTaskStore.newHandle`; lifetimes 3600 s
 `ArtifactStore.stagingRoot/Uploads`, emptied at launch with the rest;
 `close()` on server stop. Tests: `FileUploadTests` (through a real server),
 the stress harness's `files` category, and Cobots' conformance runner with
-`Tools/stress/conformance-profile.json`.
+`Tools/stress/conformance-profile.json` (its upload cases
+expect the draft from before 2026-12-14 until Cobots is updated).
 
 ## Skills over MCP (added 2026-11-25, D84)
 
