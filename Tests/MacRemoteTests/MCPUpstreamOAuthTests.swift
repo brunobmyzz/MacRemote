@@ -199,7 +199,7 @@ struct MCPUpstreamOAuthTests {
 
         async let firstToken = first.accessToken(for: Self.serverURL)
         async let secondToken = second.accessToken(for: Self.serverURL)
-        let tokens = await [firstToken, secondToken]
+        let tokens = try await [firstToken, secondToken]
 
         #expect(tokens == ["token-2", "token-2"])
         #expect(OAuthMock.requests().filter { $0.path == "/token" }.count == 1)
@@ -219,7 +219,7 @@ struct MCPUpstreamOAuthTests {
         }
         client.forget(serverURL: Self.serverURL)
 
-        #expect(await token == nil)
+        #expect(try await token == nil)
         #expect(store.credential(for: Self.serverURL) == nil)
     }
 
@@ -232,7 +232,7 @@ struct MCPUpstreamOAuthTests {
         try store.save(credential, for: Self.serverURL)
         let client = MCPUpstreamOAuthClient(urlSession: session, store: store, openURL: { _ in })
 
-        #expect(await client.accessToken(for: Self.serverURL) == nil)
+        #expect(try await client.accessToken(for: Self.serverURL) == nil)
         #expect(OAuthMock.requests().isEmpty)
     }
 
@@ -549,9 +549,9 @@ struct MCPUpstreamOAuthTests {
         #expect(signedIn.headers == [other, .upstreamOAuthAuthorization])
     }
 
-    @Test func storeAccountsIgnoreCaseTrailingSlashAndQuery() {
+    @Test func storeAccountsIgnoreCaseAndTrailingSlashButKeepTheQuery() {
         #expect(MCPUpstreamOAuthStore.account(for: "HTTP://127.0.0.1:39725/mcp/") == "http://127.0.0.1:39725/mcp")
-        #expect(MCPUpstreamOAuthStore.account(for: "https://Example.com/MCP?x=1#f") == "https://example.com/MCP")
+        #expect(MCPUpstreamOAuthStore.account(for: "https://Example.com/MCP/?x=1#f") == "https://example.com/MCP?x=1")
     }
 
     /// Any process on this Mac can reach the listener. A callback with

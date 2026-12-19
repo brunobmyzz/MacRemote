@@ -13,6 +13,8 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
     case insecureEndpoint(String)
     case invalidMetadata(String)
     case registrationFailed(String)
+    /// The service takes only apps registered with it beforehand.
+    case needsOwnClient
     case authorizationDenied(String)
     case stateMismatch
     case tokenExchangeFailed(String)
@@ -33,6 +35,8 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
             "The server's sign-in metadata is incomplete: \(detail)"
         case .registrationFailed(let detail):
             "The server refused MacRemote's registration: \(detail)"
+        case .needsOwnClient:
+            "This service doesn't let apps register themselves. Register one with the service, then enter its client ID here."
         case .authorizationDenied(let detail):
             "The sign-in was not approved: \(detail)"
         case .stateMismatch:
@@ -53,6 +57,31 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
 
 // MARK: - Credential and store
 
+/// How a client proves itself at the token endpoint (RFC 7591 names).
+enum MCPUpstreamOAuthClientAuthMethod: String, Codable, Sendable {
+    case none
+    case post = "client_secret_post"
+    case basic = "client_secret_basic"
+
+    /// The method for a client with a secret: what the server lists first,
+    /// of the two MacRemote speaks. RFC 8414 §2: no list means Basic.
+    static func withSecret(supported: [String]) -> Self {
+        supported.compactMap(Self.init(rawValue:)).first { $0 != .none } ?? .basic
+    }
+}
+
+/// An app the owner registered with a service that doesn't let apps register
+/// themselves.
+struct MCPUpstreamOAuthOwnClient: Codable, Equatable, Sendable {
+    /// Such services compare the reply address exactly, so it can't use a
+    /// port the system chose.
+    static let redirectPort: UInt16 = 43117
+    static let redirectURI = "http://localhost:\(redirectPort)/callback"
+
+    var clientID: String
+    var clientSecret: String?
+}
+
 /// What MacRemote keeps after signing in to one upstream server: the client it
 /// registered and the tokens that client was issued. Stored as one Keychain
 /// item per server URL; never persisted in the tool registry.
@@ -61,6 +90,10 @@ struct MCPUpstreamOAuthCredential: Codable, Equatable, Sendable {
     var tokenEndpoint: String
     var revocationEndpoint: String?
     var clientID: String
+    /// Set when the server issued a secret with the client ID, or the owner
+    /// entered one for an app they registered themselves.
+    var clientSecret: String?
+    var clientAuthMethod: MCPUpstreamOAuthClientAuthMethod?
     var resource: String?
     var accessToken: String
     var refreshToken: String?
@@ -92,8 +125,9 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
         self.keychain = keychain
     }
 
-    /// Scheme and host are case-insensitive; a trailing slash, query, or
-    /// fragment never changes which server a token belongs to.
+    /// Scheme and host are case-insensitive, and a trailing slash or fragment
+    /// never changes which server a token belongs to. A query does: services
+    /// use it to choose the project or the access a sign-in covers.
     static func account(for serverURL: String) -> String {
         let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: trimmed) else {
@@ -101,7 +135,6 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
         }
         components.scheme = components.scheme?.lowercased()
         components.host = components.host?.lowercased()
-        components.query = nil
         components.fragment = nil
         var path = components.path
         while path.count > 1, path.hasSuffix("/") {
@@ -121,9 +154,18 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
         if knownAbsent.contains(account) {
             return nil
         }
-        guard let raw = try? keychain.read(account: account, interactive: false),
-              let data = raw.data(using: .utf8),
-              let credential = try? JSONDecoder().decode(MCPUpstreamOAuthCredential.self, from: data) else {
+        let raw: String
+        do {
+            raw = try keychain.read(account: account, interactive: false)
+        } catch {
+            // A locked Keychain says nothing about the sign-in; look again
+            // next time.
+            if case KeychainSecretStoreError.keychain(errSecItemNotFound) = error {
+                knownAbsent.insert(account)
+            }
+            return nil
+        }
+        guard let credential = try? JSONDecoder().decode(MCPUpstreamOAuthCredential.self, from: Data(raw.utf8)) else {
             knownAbsent.insert(account)
             return nil
         }
@@ -243,6 +285,10 @@ struct MCPUpstreamOAuthServerMetadata: Equatable, Sendable {
     var scopesSupported: [String]
     var grantTypesSupported: [String]
     var codeChallengeMethodsSupported: [String]
+    var tokenEndpointAuthMethodsSupported: [String] = []
+    /// RFC 9207: the reply names the server that sent it.
+    var sendsIssuerWithReply = false
+    var acceptsClientIDMetadataDocument = false
 
     var supportsRefreshTokens: Bool {
         grantTypesSupported.contains("refresh_token")
@@ -270,17 +316,22 @@ struct MCPUpstreamOAuthClient: Sendable {
     private let store: MCPUpstreamOAuthStore
     private let openURL: URLOpener
     private let signInTimeout: TimeInterval
+    /// Where MacRemote's public description of itself lives (a client ID
+    /// metadata document), for services that identify apps that way.
+    private let clientDocumentURL: String?
 
     init(
         urlSession: URLSession = PrivateNetworkSession.shared,
         store: MCPUpstreamOAuthStore = .shared,
         openURL: @escaping URLOpener,
-        signInTimeout: TimeInterval = MCPUpstreamOAuthClient.defaultSignInTimeout
+        signInTimeout: TimeInterval = MCPUpstreamOAuthClient.defaultSignInTimeout,
+        clientDocumentURL: String? = nil
     ) {
         self.urlSession = urlSession
         self.store = store
         self.openURL = openURL
         self.signInTimeout = signInTimeout
+        self.clientDocumentURL = clientDocumentURL
     }
 
     // MARK: Discovery
@@ -343,12 +394,51 @@ struct MCPUpstreamOAuthClient: Sendable {
                 tokenEndpoint: metadata.tokenEndpoint,
                 registrationEndpoint: metadata.registrationEndpoint,
                 revocationEndpoint: metadata.revocationEndpoint,
-                scopesSupported: scopes.isEmpty ? metadata.scopesSupported : scopes,
+                scopesSupported: Self.scopes(named: scopes, offered: metadata.scopesSupported),
                 grantTypesSupported: metadata.grantTypesSupported,
-                codeChallengeMethodsSupported: metadata.codeChallengeMethodsSupported
+                codeChallengeMethodsSupported: metadata.codeChallengeMethodsSupported,
+                tokenEndpointAuthMethodsSupported: metadata.tokenEndpointAuthMethodsSupported,
+                sendsIssuerWithReply: metadata.sendsIssuerWithReply,
+                acceptsClientIDMetadataDocument: metadata.acceptsClientIDMetadataDocument
             )
         }
         return nil
+    }
+
+    /// The scopes to ask for: what the server names for this resource, else
+    /// what its sign-in service offers. `offline_access` is added when it is
+    /// offered, because some services issue a refresh token only then, and
+    /// without one the owner would sign in again every hour.
+    private static func scopes(named: [String], offered: [String]) -> [String] {
+        let scopes = named.isEmpty ? offered : named
+        return offered.contains("offline_access") && !scopes.contains("offline_access")
+            ? scopes + ["offline_access"]
+            : scopes
+    }
+
+    /// The metadata address in the `WWW-Authenticate` header a server sends
+    /// with a 401 (RFC 9728 §5.1). It is asked for first because some servers
+    /// describe a different sign-in for each address query.
+    private func challengedMetadataURL(serverURL: String) async -> String? {
+        guard let url = URL(string: serverURL), (try? Self.requireTrustworthy(serverURL)) != nil else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        for (name, value) in MCPUpstreamProtocol.modernHTTPHeaders(method: "server/discover", params: [:]) {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        request.httpBody = try? JSONSerialization.checkedData(
+            withJSONObject: MCPUpstreamProtocol.modernRequest(id: "challenge", method: "server/discover", params: [:])
+        )
+        guard let (_, response) = try? await send(request),
+              let http = response as? HTTPURLResponse, http.statusCode == 401,
+              let challenge = http.value(forHTTPHeaderField: "WWW-Authenticate"),
+              let match = challenge.firstMatch(of: /resource_metadata\s*=\s*"([^"]+)"/.ignoresCase()) else {
+            return nil
+        }
+        return String(match.1)
     }
 
     /// True when a 401 from this server can be fixed by signing in.
@@ -409,7 +499,10 @@ struct MCPUpstreamOAuthClient: Sendable {
                 revocationEndpoint: object["revocation_endpoint"] as? String,
                 scopesSupported: object["scopes_supported"] as? [String] ?? [],
                 grantTypesSupported: object["grant_types_supported"] as? [String] ?? ["authorization_code"],
-                codeChallengeMethodsSupported: object["code_challenge_methods_supported"] as? [String] ?? []
+                codeChallengeMethodsSupported: object["code_challenge_methods_supported"] as? [String] ?? [],
+                tokenEndpointAuthMethodsSupported: object["token_endpoint_auth_methods_supported"] as? [String] ?? [],
+                sendsIssuerWithReply: object["authorization_response_iss_parameter_supported"] as? Bool ?? false,
+                acceptsClientIDMetadataDocument: object["client_id_metadata_document_supported"] as? Bool ?? false
             )
         }
         if let otherIssuer {
@@ -425,8 +518,16 @@ struct MCPUpstreamOAuthClient: Sendable {
     /// Runs the whole sign-in and stores the result. The browser opens the
     /// server's approval page; the server sends the user back to a one-shot
     /// address on 127.0.0.1 that MacRemote opened just for this attempt.
-    func signIn(serverURL: String, serverName: String) async throws -> MCPUpstreamOAuthCredential {
-        guard let metadata = try await discover(serverURL: serverURL) else {
+    ///
+    /// `ownClient` is an app the owner registered with the service; without
+    /// one, MacRemote registers itself.
+    func signIn(
+        serverURL: String,
+        serverName: String,
+        ownClient: MCPUpstreamOAuthOwnClient? = nil
+    ) async throws -> MCPUpstreamOAuthCredential {
+        let hint = await challengedMetadataURL(serverURL: serverURL)
+        guard let metadata = try await discover(serverURL: serverURL, resourceMetadataURL: hint) else {
             throw MCPUpstreamOAuthError.notSupported(serverName: serverName)
         }
         guard metadata.codeChallengeMethodsSupported.contains("S256") else {
@@ -434,14 +535,29 @@ struct MCPUpstreamOAuthClient: Sendable {
         }
 
         let state = Self.randomToken(byteCount: 16)
-        let listener = try MCPUpstreamOAuthRedirectListener(serverName: serverName, expectedState: state)
-        defer { listener.cancel() }
-        let redirectURI = "http://127.0.0.1:\(listener.port)/callback"
-
-        let clientID = try await registerClient(
-            metadata: metadata,
-            redirectURI: redirectURI
+        let listener = try MCPUpstreamOAuthRedirectListener(
+            serverName: serverName,
+            expectedState: state,
+            fixedPort: ownClient == nil ? nil : MCPUpstreamOAuthOwnClient.redirectPort
         )
+        defer { listener.cancel() }
+        let redirectURI = ownClient == nil
+            ? "http://127.0.0.1:\(listener.port)/callback"
+            : MCPUpstreamOAuthOwnClient.redirectURI
+
+        let registration = if let ownClient {
+            Registration(
+                clientID: ownClient.clientID,
+                clientSecret: ownClient.clientSecret,
+                authMethod: ownClient.clientSecret == nil
+                    ? .none
+                    : .withSecret(supported: metadata.tokenEndpointAuthMethodsSupported)
+            )
+        } else if let clientDocumentURL, metadata.acceptsClientIDMetadataDocument {
+            Registration(clientID: clientDocumentURL, clientSecret: nil, authMethod: .none)
+        } else {
+            try await registerClient(metadata: metadata, redirectURI: redirectURI)
+        }
 
         let verifier = Self.randomToken(byteCount: 32)
         let challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
@@ -450,7 +566,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         var items = authorize?.queryItems ?? []
         items += [
             URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "client_id", value: clientID),
+            URLQueryItem(name: "client_id", value: registration.clientID),
             URLQueryItem(name: "redirect_uri", value: redirectURI),
             URLQueryItem(name: "code_challenge", value: challenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
@@ -471,6 +587,14 @@ struct MCPUpstreamOAuthClient: Sendable {
         guard reply.state == state else {
             throw MCPUpstreamOAuthError.stateMismatch
         }
+        // RFC 9207: a reply from another sign-in service must not have its
+        // code redeemed here.
+        let issuerMatches = reply.issuer.map {
+            MCPUpstreamOAuthStore.account(for: $0) == MCPUpstreamOAuthStore.account(for: metadata.issuer)
+        }
+        guard issuerMatches ?? !metadata.sendsIssuerWithReply else {
+            throw MCPUpstreamOAuthError.stateMismatch
+        }
         if let error = reply.error {
             throw MCPUpstreamOAuthError.authorizationDenied(
                 [error, reply.errorDescription].compactMap { $0 }.joined(separator: ": ")
@@ -486,15 +610,15 @@ struct MCPUpstreamOAuthClient: Sendable {
                 "grant_type": "authorization_code",
                 "code": code,
                 "redirect_uri": redirectURI,
-                "client_id": clientID,
                 "code_verifier": verifier,
                 "resource": metadata.resource
-            ]
+            ],
+            as: registration
         )
         let credential = try Self.credential(
             from: token,
             metadata: metadata,
-            clientID: clientID,
+            registration: registration,
             previous: nil
         )
         try store.save(credential, for: serverURL)
@@ -515,15 +639,15 @@ struct MCPUpstreamOAuthClient: Sendable {
               let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
             return nil
         }
+        let registration = Registration(current)
         var fields = [
             "grant_type": "refresh_token",
-            "refresh_token": refreshToken,
-            "client_id": current.clientID
+            "refresh_token": refreshToken
         ]
         if let resource = current.resource {
             fields["resource"] = resource
         }
-        let token = try await postForm(current.tokenEndpoint, fields: fields)
+        let token = try await postForm(current.tokenEndpoint, fields: fields, as: registration)
         let metadata = MCPUpstreamOAuthServerMetadata(
             resource: current.resource ?? serverURL,
             issuer: current.issuer,
@@ -538,7 +662,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         let refreshed = try Self.credential(
             from: token,
             metadata: metadata,
-            clientID: current.clientID,
+            registration: registration,
             previous: current
         )
         guard try store.replace(current, with: refreshed, for: serverURL) else {
@@ -550,14 +674,17 @@ struct MCPUpstreamOAuthClient: Sendable {
     }
 
     /// A usable access token for this server, refreshing an expired one when
-    /// the server allows it. Nil means the user has to sign in.
-    func accessToken(for serverURL: String) async -> String? {
+    /// the server allows it. Nil means the owner has to sign in. Throws when
+    /// the token expired and the server or the network couldn't answer: the
+    /// sign-in is still good, so the owner must not be told to repeat it.
+    func accessToken(for serverURL: String) async throws -> String? {
         guard let credential = store.credential(for: serverURL) else { return nil }
         guard credential.isExpired() else { return credential.accessToken }
-        guard let refreshed = try? await refresh(serverURL: serverURL) else {
+        do {
+            return try await refresh(serverURL: serverURL)?.accessToken
+        } catch MCPUpstreamOAuthError.tokenExchangeFailed, MCPUpstreamOAuthError.insecureEndpoint {
             return nil
         }
-        return refreshed.accessToken
     }
 
     /// True when MacRemote holds its own sign-in for this server.
@@ -590,30 +717,56 @@ struct MCPUpstreamOAuthClient: Sendable {
         throw MCPUpstreamOAuthError.signInRequired(serverName: serverName)
     }
 
-    /// Revokes the token when the server offers revocation, then forgets it.
+    /// Revokes the sign-in when the server offers revocation, then forgets it.
+    /// The refresh token goes first: it is the one that lasts.
     func signOut(serverURL: String) async {
-        if let credential = store.credential(for: serverURL),
-           let revocation = credential.revocationEndpoint {
-            _ = try? await postForm(revocation, fields: [
-                "token": credential.accessToken,
-                "token_type_hint": "access_token",
-                "client_id": credential.clientID
-            ])
-        }
+        let credential = store.credential(for: serverURL)
         store.remove(for: serverURL)
+        guard let credential, let revocation = credential.revocationEndpoint else { return }
+        for (kind, token) in [("refresh_token", credential.refreshToken), ("access_token", credential.accessToken)] {
+            guard let token, !token.isEmpty else { continue }
+            _ = try? await postForm(
+                revocation,
+                fields: ["token": token, "token_type_hint": kind],
+                as: Registration(credential)
+            )
+        }
     }
 
     // MARK: Registration and tokens
 
+    /// MacRemote as one server knows it.
+    private struct Registration: Sendable {
+        var clientID: String
+        var clientSecret: String?
+        var authMethod: MCPUpstreamOAuthClientAuthMethod
+
+        init(clientID: String, clientSecret: String?, authMethod: MCPUpstreamOAuthClientAuthMethod) {
+            self.clientID = clientID
+            self.clientSecret = clientSecret
+            self.authMethod = authMethod
+        }
+
+        init(_ credential: MCPUpstreamOAuthCredential) {
+            clientID = credential.clientID
+            clientSecret = credential.clientSecret
+            authMethod = credential.clientAuthMethod ?? .none
+        }
+    }
+
     private func registerClient(
         metadata: MCPUpstreamOAuthServerMetadata,
         redirectURI: String
-    ) async throws -> String {
+    ) async throws -> Registration {
         guard let registration = metadata.registrationEndpoint, let url = URL(string: registration) else {
-            throw MCPUpstreamOAuthError.registrationFailed(
-                "the server does not offer dynamic client registration, and MacRemote has no client ID for it."
-            )
+            throw MCPUpstreamOAuthError.needsOwnClient
         }
+        // No secret when the server allows that: one issued to an app on the
+        // owner's Mac proves little. Some servers insist on it.
+        let supported = metadata.tokenEndpointAuthMethodsSupported
+        let method: MCPUpstreamOAuthClientAuthMethod = supported.isEmpty || supported.contains("none")
+            ? .none
+            : .withSecret(supported: supported)
         var grantTypes = ["authorization_code"]
         if metadata.supportsRefreshTokens {
             grantTypes.append("refresh_token")
@@ -623,7 +776,7 @@ struct MCPUpstreamOAuthClient: Sendable {
             "redirect_uris": [redirectURI],
             "grant_types": grantTypes,
             "response_types": ["code"],
-            "token_endpoint_auth_method": "none",
+            "token_endpoint_auth_method": method.rawValue,
             "application_type": "native"
         ]
         var request = URLRequest(url: url)
@@ -641,13 +794,25 @@ struct MCPUpstreamOAuthClient: Sendable {
                 "HTTP \(status)\(Self.detail(from: data))"
             )
         }
-        return clientID
+        // The server has the last word on the method (RFC 7591 §3.2.1).
+        let secret = (object["client_secret"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let granted = (object["token_endpoint_auth_method"] as? String)
+            .flatMap(MCPUpstreamOAuthClientAuthMethod.init(rawValue:)) ?? method
+        return Registration(
+            clientID: clientID,
+            clientSecret: granted == .none ? nil : secret,
+            authMethod: secret == nil ? .none : granted
+        )
     }
 
     /// Posts a code or a token. The endpoint is checked here as well as at
     /// discovery, because a refresh or a sign-out uses an address that was
     /// stored with the sign-in, possibly by an earlier version of the app.
-    private func postForm(_ endpoint: String, fields: [String: String]) async throws -> [String: Any] {
+    private func postForm(
+        _ endpoint: String,
+        fields: [String: String],
+        as registration: Registration
+    ) async throws -> [String: Any] {
         try Self.requireTrustworthy(endpoint)
         guard let url = URL(string: endpoint) else {
             throw MCPUpstreamOAuthError.invalidMetadata("\(endpoint) is not a valid URL.")
@@ -657,18 +822,31 @@ struct MCPUpstreamOAuthClient: Sendable {
         request.timeoutInterval = 15
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        var fields = fields
+        switch registration.authMethod {
+        case .none:
+            fields["client_id"] = registration.clientID
+        case .post:
+            fields["client_id"] = registration.clientID
+            fields["client_secret"] = registration.clientSecret
+        case .basic:
+            // RFC 6749 §2.3.1: each half is form-encoded before they are joined.
+            let pair = "\(Self.formValue(registration.clientID)):\(Self.formValue(registration.clientSecret ?? ""))"
+            request.setValue("Basic \(Data(pair.utf8).base64EncodedString())", forHTTPHeaderField: "Authorization")
+        }
         request.httpBody = Data(Self.formEncoded(fields).utf8)
         var (data, response) = try await send(request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if !(200..<300).contains(status) {
             // This text reaches the app that made the call.
-            let secrets = ["code", "code_verifier", "refresh_token", "token"].compactMap { fields[$0] }
+            let secrets = ["code", "code_verifier", "refresh_token", "token", "client_secret"].compactMap { fields[$0] }
             data = MCPHTTPResponseBody.hiding(secrets, in: data)
         }
         let object = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        // The server is in trouble or asks to slow down. That says nothing
-        // about the token, so it must not read as the server refusing it.
-        guard status < 500, status != 429 else {
+        // RFC 6749 §5.2 refuses a token with 400 or 401. Any other failure (a
+        // server in trouble, a firewall, "slow down") says nothing about the
+        // token, so it must not read as the server refusing it.
+        guard (200..<300).contains(status) || status == 400 || status == 401 else {
             throw MCPUpstreamOAuthError.serverUnavailable("HTTP \(status).")
         }
         guard (200..<300).contains(status) else {
@@ -686,7 +864,7 @@ struct MCPUpstreamOAuthClient: Sendable {
     private static func credential(
         from token: [String: Any],
         metadata: MCPUpstreamOAuthServerMetadata,
-        clientID: String,
+        registration: Registration,
         previous: MCPUpstreamOAuthCredential?
     ) throws -> MCPUpstreamOAuthCredential {
         guard let accessToken = token["access_token"] as? String, !accessToken.isEmpty else {
@@ -702,7 +880,9 @@ struct MCPUpstreamOAuthClient: Sendable {
             issuer: metadata.issuer,
             tokenEndpoint: metadata.tokenEndpoint,
             revocationEndpoint: metadata.revocationEndpoint ?? previous?.revocationEndpoint,
-            clientID: clientID,
+            clientID: registration.clientID,
+            clientSecret: registration.clientSecret,
+            clientAuthMethod: registration.authMethod,
             resource: metadata.resource.isEmpty ? previous?.resource : metadata.resource,
             accessToken: accessToken,
             refreshToken: (token["refresh_token"] as? String) ?? previous?.refreshToken,
@@ -803,16 +983,15 @@ struct MCPUpstreamOAuthClient: Sendable {
     }
 
     static func formEncoded(_ fields: [String: String]) -> String {
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
-        return fields
+        fields
             .sorted { $0.key < $1.key }
-            .map { key, value in
-                let encodedKey = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
-                let encodedValue = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-                return "\(encodedKey)=\(encodedValue)"
-            }
+            .map { "\(formValue($0.key))=\(formValue($0.value))" }
             .joined(separator: "&")
+    }
+
+    private static func formValue(_ value: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     private static func detail(from data: Data) -> String {
@@ -835,6 +1014,7 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
         var state: String?
         var error: String?
         var errorDescription: String?
+        var issuer: String?
     }
 
     let port: UInt16
@@ -846,7 +1026,7 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
     private let serverName: String
     private let expectedState: String
 
-    init(serverName: String, expectedState: String) throws {
+    init(serverName: String, expectedState: String, fixedPort: UInt16? = nil) throws {
         self.serverName = serverName
         self.expectedState = expectedState
         // Network.framework rejects a required local endpoint on port 0, so
@@ -855,7 +1035,7 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
         var lastError: MCPUpstreamOAuthError = .listenerFailed("no free port on 127.0.0.1.")
         var started: (NWListener, UInt16)?
         for _ in 0..<8 {
-            let port = try Self.freeLoopbackPort()
+            let port = try fixedPort ?? Self.freeLoopbackPort()
             let parameters = NWParameters.tcp
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
             guard let listener = try? NWListener(using: parameters) else { continue }
@@ -1058,6 +1238,7 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
             case "state": reply.state = item.value
             case "error": reply.error = item.value
             case "error_description": reply.errorDescription = item.value
+            case "iss": reply.issuer = item.value
             default: break
             }
         }

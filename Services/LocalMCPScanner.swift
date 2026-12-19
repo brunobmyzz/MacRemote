@@ -1373,7 +1373,7 @@ struct LocalMCPScanner: Sendable {
             case .tomlFile:
                 value = try tomlFileValue(source: source, valueName: header.name)
             case .oauth:
-                guard let url = candidate.url, let token = await oauth.accessToken(for: url) else {
+                guard let url = candidate.url, let token = try await oauth.accessToken(for: url) else {
                     throw LocalMCPScannerError.signInRequired(candidate.displayName)
                 }
                 value = token

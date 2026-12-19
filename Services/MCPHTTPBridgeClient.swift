@@ -541,7 +541,7 @@ actor MCPHTTPBridgeClient {
             case .tomlFile:
                 value = try tomlFileHeaderValue(source: source, headerName: header.name)
             case .oauth:
-                guard let token = await oauth.accessToken(for: bridge.serverURL) else {
+                guard let token = try await oauth.accessToken(for: bridge.serverURL) else {
                     throw MCPUpstreamOAuthError.signInRequired(serverName: bridge.serverName)
                 }
                 value = token
