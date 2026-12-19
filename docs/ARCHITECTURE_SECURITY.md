@@ -47,7 +47,8 @@ the app embeds the OpenAI Apps SDK.
 
 The protected asset is the signed-in macOS user session. An exposed tool can
 read local data, mutate apps, create files, or delegate a broad executable
-surface. The design therefore requires:
+surface. It includes the owner's accounts at the services whose MCP servers they
+add (D103). The design therefore requires:
 
 - a loopback-only listener;
 - authentication before MCP method dispatch;
@@ -66,6 +67,8 @@ The principal boundaries are:
 - local or remote MCP client → MacRemote authentication and authorization;
 - authenticated `tools/call` → Mac-side approval policy;
 - approved call → process, native, or imported MCP backend;
+- MacRemote → an MCP server on another computer, and the sign-in service it
+  names (D103);
 - public capability URL → artifact storage;
 - app UI → persisted tools, grants, and secrets.
 
@@ -900,9 +903,10 @@ owner did not add. It never shares a tool the owner did not already share:
 every tool new to the owner starts Not Shared, whatever the transaction finds.
 Each import carries an intent (`AppModel.MCPImportIntent`): only `.add`, the
 owner pressing Add or Import, shares the tools of a family the owner does not
-have, and an `.update` or `.automatic` import whose family is gone when it
-commits changes nothing. Two waiting jobs for one provider merge into the
-stronger intent, and only the owner's Add is `.add`. A refresh frees an
+have, and any other import whose family is gone when it commits changes
+nothing. Every MCP import waits in one queue, what the owner asked for before
+MacRemote's own. Two waiting jobs for one server merge into the stronger
+intent. A refresh frees an
 existing id only for the upstream tool that held it (or a carried-over legacy
 tool), so a different tool whose name maps to a retired id gets a fresh id and
 starts Not Shared instead of keeping the retired tool's sharing. Like every refresh of an existing
@@ -985,7 +989,16 @@ similar), or its value starts with an authorization scheme or holds a long
 token (`LocalMCPScanner.looksLikeCredentialHeader`). The owner moves such a
 value into an environment variable.
 The remote client sees only MacRemote's authenticated tool, never the upstream
-endpoint, process, credentials, or whole upstream catalog.
+endpoint, process, credentials, or whole upstream catalog. It does get the
+server's own description of each shared tool, up to 8,192 characters
+(`LocalMCPServer.servedSummary`), unless the owner rewrote the summary. The
+description is not part of the security fingerprint.
+
+A tool list can span several pages. MacRemote follows them over HTTP and stdio,
+up to 50 pages and 2,000 tools. A page that fails or repeats fails the whole
+listing, because half a list would look like removed tools
+(`MCPUpstreamToolCollector`). One HTTP response may hold 32 MiB, and an event
+stream is read only up to the answer to the request.
 
 The bridge probes modern `server/discover` first and applies the safe dual-era
 fallback described above. A modern call uses per-request metadata and validated
@@ -1001,7 +1014,7 @@ refresh probe also reads its skills on the same connection
 (`MCPUpstreamSkillCollector`), and an import saves them in
 `bridged-skills.json` next to the tool store. They leave with the server's tools.
 The skills read has its own short deadline after the tools, so a slow or
-failing `skills/list` costs only the skills, never the import.
+failing `skills/list` never costs the import, and the skills saved earlier stay.
 
 Bridge normalization prefers upstream `structuredContent`, otherwise a sole
 assistant-visible text block, otherwise the assistant-visible content array.
@@ -1012,16 +1025,18 @@ execution without discarding semantic payloads.
 
 ### Network requests leave nothing behind
 
-Every request MacRemote makes goes through `PrivateNetworkSession.shared`. It
-keeps no cache, cookies, or passwords on disk, and it follows a redirect only
-to the same scheme, host, and port, so a server can't have MacRemote carry a
-sign-in or a tool's arguments to another host. Never use `URLSession.shared`:
-it writes requests, `Authorization` header included, to a cache file that
-other programs on the Mac can read. MacRemote 1.6 and earlier did that; at
+Every request MacRemote makes goes through `PrivateNetworkSession.shared`,
+except the download of Cloudflare's helper, which carries no sign-in and has its
+own redirect rules. The session keeps no cache, cookies, or passwords on disk,
+and it follows a redirect only to the same scheme, host, and port, so a server
+can't have MacRemote carry a sign-in or a tool's arguments to another host.
+Never use `URLSession.shared`: it writes requests, `Authorization` header
+included, to a cache file that other programs on the Mac can read. MacRemote 1.6 and earlier did that; at
 launch, `clearSharedCache` deletes the file they left. A reply that repeats a
 credential from the request's own headers has it replaced with `[hidden]`
 before anything reads it, so an upstream error can't pass MacRemote's sign-in
-on to the calling app.
+on to the calling app. Only exact copies are found. A server that encodes the
+credential first gets past this, and it has the credential anyway.
 
 ### Upstream sign-in (OAuth) for imported HTTP servers
 
@@ -1049,6 +1064,13 @@ Invariants:
   token is never presented twice. `MCPSignInRefresher`, which renews sign-ins
   before they expire, goes through the same one and never opens a browser. It
   waits while the Keychain is locked, because it could not save the new token.
+- The refresher looks at launch and every 30 minutes, at each server MacRemote
+  lists, on this Mac or elsewhere, that has a sign-in with a refresh token and
+  an expiry. It renews one that has expired or will within 35 minutes. A server
+  that is down or busy changes nothing. A refusal deletes the sign-in and shows
+  **Sign-in Required**. The owner turns it off with **Keep Sign-Ins Fresh** in
+  Settings › General (on by default); then an expired sign-in is renewed only
+  when a tool call or a check of the server's tools needs it.
 - The reply listener exists only for one attempt, takes the first
   `GET /callback` that carries the attempt's `state`, and closes. Any other
   request, including a callback with another `state` from some other process
@@ -1068,8 +1090,10 @@ Invariants:
   Tools. A refresh that fails because the server or the network did leaves
   the sign-in in place. The remote app never learns the
   upstream endpoint or that a token existed.
-- Sign Out revokes through `revocation_endpoint` when the server offers one,
-  then forgets the token.
+- Sign Out deletes the sign-in from this Mac at once, then asks the server to
+  revoke it through `revocation_endpoint`, if it offers one. MacRemote asks
+  once. When that fails, offline for example, the server keeps the tokens until
+  they expire.
 - The credential binding is part of the security fingerprint, so a family that
   moves from a manifest token to MacRemote's sign-in asks for Always Allow
   again.
@@ -1080,9 +1104,19 @@ MacRemote uses an MCP server on another computer only when the owner added its
 address to MacRemote's own list (D103). One that another app's config declares
 was set up for that app: the scanner drops the row before it merges duplicates
 and before reconciliation, so it is never shown, never imported, and never
-keeps tools alive. Such an address must be HTTPS, must hold no user name or
-password, and must not be one of MacRemote's own. The same rules apply to a row
-typed into the file by hand.
+keeps tools alive. Such an address must be HTTPS and must hold no user name or
+password; a row typed into the file by hand follows the same rules. Add MCP
+Server… also refuses MacRemote's own addresses, which would have it call itself,
+and an address already in the list. "On this Mac" means `localhost`, `::1`, or
+127.0.0.0/8 as written in the address (`LocalMCPScanner.isLoopbackMCPURL`).
+MacRemote does not look up where a name leads.
+
+Every tool of such a server starts Not Shared, whichever import brought it: its
+effects happen where this Mac can't see them. The other rules for imported tools
+apply unchanged: a tool its server marks read-only runs without asking once it
+is shared, and one without a label counts as Write.
+
+#### API keys and the owner's own apps
 
 - An API key the owner enters, or an app they registered with the service, is
   one Keychain item per exact server address (`MCPServerAccessStore`, service
@@ -1097,6 +1131,62 @@ typed into the file by hand.
 - A reply that repeats the key has it replaced with `[hidden]`, whatever header
   carried it. A key the server refuses is never sent a second time for the same
   call.
+- Sign-In Options… never shows a saved secret, only that there is one. Choosing
+  another way in signs out the old one.
+- **Remove Server…** deletes the key or own app and the sign-in with the row,
+  then has the server revoke the sign-in. They stay only when another app lists
+  the same address, which can happen only for a server on this Mac. An import
+  that was running looks for the row again before it saves anything.
+
+#### Where each thing is kept, and who gets it
+
+| What | Kept on this Mac | Sent to |
+|---|---|---|
+| API key | Keychain, `MacRemote.upstream-mcp-access` | The server's address, in one header |
+| Own app: client ID, secret, permissions | Keychain, the same item | The sign-in service the server names. The client ID and permissions are also in the approval page's address. |
+| Access token | Keychain, `MacRemote.upstream-mcp-oauth` | The server's address. On sign-out, the sign-in service. |
+| Refresh token, and the client ID and secret the sign-in was made with | Keychain, the same item as the access token | The sign-in service only |
+| Address, name, and the key's header name | `mcp-servers.json` and, once imported, `tools.json` (both 0600) | The address is where requests go |
+| Tool names, descriptions, and input schemas | `tools.json` | Connected apps, for tools the owner shares |
+| A call's arguments | Not saved | The server, from the app that made the call |
+| A call's result | Not saved, except a large one behind a download link ([Result Artifacts](#result-artifacts)) | The app that made the call |
+| When a server last listed its tools | Preferences, under a hash of its address | Nobody |
+
+The Keychain items are marked for this device only, so macOS does not sync them
+to other devices. MacRemote sends none of the secrets to a connected app, to
+Cloudflare, or to its developer; it has no service of its own. The arguments and
+results do pass through the server, the connected app, and whatever carries that
+app's connection, such as the Cloudflare public link. A secret that a service
+puts in the address itself is not protected like a key: the address is plain
+text in the two files.
+
+#### When MacRemote contacts such a server
+
+| When | What it asks |
+|---|---|
+| Add, Import, Refresh, a change in Sign-In Options…, or **Scan This Mac** | The tool list, and skills if the server offers them |
+| **Sign In…** | The server and its sign-in service, then the tool list |
+| Its page opens, and the server is not imported and not yet checked | The same list |
+| It is imported, and its tools were last listed over an hour ago: at launch, on activation, when its page opens, and when an app asks for `tools/list` | The same list (`queueRemoteToolChecks`) |
+| A connected app calls one of its tools | That call |
+| Every 30 minutes and at launch, for a sign-in about to expire | The sign-in service, for a new token |
+| **Sign Out**, **Remove Server…**, or another way in | The sign-in service, to revoke the tokens |
+
+The hourly check runs no tool, and the app that asked for `tools/list` gets its
+answer without waiting. It runs one server at a time, waits ten minutes after a
+failure, and skips a server that needs a sign-in, because some list fewer tools
+without one. It can add a tool (Not Shared) and update one, but never removes
+one: a smaller plan or a lost sign-in also shortens the list, and removing a tool
+would erase the owner's choices for it. Only **Refresh** removes. The check has
+no switch of its own. Removing the server ends it, and so does signing out of a
+server that uses a sign-in.
+
+When a server answers 401, MacRemote reads the sign-in details it publishes, at
+HTTPS addresses the server chooses. Those requests carry no credentials.
+
+All of it runs inside MacRemote on this Mac. While the Mac sleeps or MacRemote
+is closed, no call, check, or renewal runs. A renewal that came due meanwhile
+runs when the Mac wakes.
 
 ### Discovery and stable authority
 
@@ -1104,10 +1194,13 @@ The app uses a schema-generic scanner for common local agent configurations.
 Passive launch/activation discovery reads
 configuration only; it does not launch a process, probe a URL, import a server,
 or share a tool. Its cache contains hashed identities and a config fingerprint,
-not endpoint URLs or secrets.
+not endpoint URLs or secrets. Once it has run, MacRemote may ask servers the
+owner already imported for their tools again: a first-party CLI that changed
+(D86), and a server on another computer (D103, above).
 
 A manual scan (`LocalMCPScanner.scan`) asks only servers that are already
-running, which means HTTP servers. A stdio server is a command line from
+running, which means HTTP servers, those in MacRemote's own list on other
+computers included. A stdio server is a command line from
 another app's config file. Launching every one because the owner pressed Scan
 would run code they never chose, with MacRemote's own privacy grants. A stdio
 server is launched only when the owner imports or checks that server.
@@ -1139,10 +1232,11 @@ own list of servers the owner added in the app (D94,
 `macremote`). The scanner reads it like any other config, and it owns its
 servers like any other: a row there keeps a server's tools when another app
 drops it, and removing the row removes them unless another app still lists
-it. Only `AddedMCPServers` writes it, and only when the owner presses Add
-Server or confirms Remove Server…. It writes a new 0600 file and renames it
-into place, refuses a link or a file it cannot parse, and keeps entries it
-did not add. Environment values the owner types stay in that file; imported
+it. Only there can a server on another computer be listed (D103). Only
+`AddedMCPServers` writes it, and only when the owner presses Add Server, saves
+Sign-In Options…, or confirms Remove Server…. It writes a new 0600 file and
+renames it into place, refuses a link or a file it cannot parse, and keeps
+entries it did not add. Environment values the owner types stay in that file; imported
 tools reference them by file and key path, so `tools.json` never holds them.
 The File Transfer tools cannot reach it, because MacRemote's Application
 Support folder is a protected location. Adding a server is the owner choosing
@@ -1462,8 +1556,8 @@ Sensitive audit events include:
   relabeled by its server;
 - artifact staging and purge.
 
-Logs do not contain bearer tokens, authorization codes, client secrets, refresh
-tokens, artifact capability tokens, upload targets or `requestState` handles,
+Logs do not contain bearer tokens, authorization codes, client secrets, API
+keys, refresh tokens, artifact capability tokens, upload targets or `requestState` handles,
 or full command output by default.
 
 Every tool-call authorization decision additionally emits one structured line
@@ -1524,7 +1618,8 @@ The shipped architecture includes:
   renderer, with tested visible-only copy, audience filtering, error,
   artifact, and multimodal presentation plus legacy compatibility metadata;
 - process tools, native File Transfer limited to allowed folders, and imported
-  HTTP/stdio MCP tools;
+  HTTP/stdio MCP tools, also from HTTPS servers on other computers that the
+  owner adds (D103);
 - the global 14-category catalog and the six-provider Federico layer: five
   bridged MCP servers that re-import themselves when their CLI changes, plus a
   process catalog of 5 dedicated tools and one Flexible Command, guarded

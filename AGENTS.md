@@ -1,8 +1,9 @@
 # Agent Instructions
 
-This repo builds a macOS app that exposes user-approved local CLI tools over
-remote MCP. Keep the implementation generic: RemCTL, Apple Frames, Codex, and every
-other command are optional tools, not special product modes. A first-party CLI
+This repo builds a macOS app that exposes user-approved local CLI tools, and the
+tools of MCP servers the owner chooses, over remote MCP. Keep the implementation
+generic: RemCTL, Apple Frames, Codex, and every other command are optional
+tools, not special product modes. A first-party CLI
 that ships its own MCP server (RemCTL, NotesCTL, MailCTL, PhotoCTL, MusicCTL) is
 bridged through the generic MCP bridge; MacRemote does not describe its tools a
 second time.
@@ -15,7 +16,7 @@ to pre-redesign patterns:
 
 - `docs/design/DESIGN-SPEC.md` — information architecture, every page's layout,
   onboarding flow, the parity mapping (§7), and the binding decision log (§1.2,
-  decisions D1–D102). When in doubt about *what* a screen does, this wins.
+  decisions D1–D103). When in doubt about *what* a screen does, this wins.
   Removing a feature is allowed when the decision log records it.
 - `docs/design/DESIGN-GUIDELINES.md` — the living rulebook: design tokens,
   component library, the Liquid Glass usage map, and the copy glossary. When in
@@ -256,10 +257,13 @@ public link stays unavailable until a manual reinstall.
   it. The MCP scanner reads the explicit config paths in `MCPConfigLocator` and
   Claude Extension `manifest.json` files, not general Codex or Claude plugin
   registries. One of those paths is MacRemote's own list of servers the owner
-  added (D94, `~/Library/Application Support/MacRemote/mcp-servers.json`,
+  added (D94, D103, `~/Library/Application Support/MacRemote/mcp-servers.json`,
   source `macremote`). Only `AddedMCPServers` writes it (owner-only, never
   through a link, never over a file it can't read); it is an ordinary owner
-  for reconciliation, never `manual`. One narrow exception (D84): `FoundSkillScanner` reads skills from
+  for reconciliation, never `manual`. It is also the only list that can declare
+  a server on another computer: such a row in another app's config is dropped
+  before dedupe and before reconciliation (`LocalMCPScanner.isOwnersToUse`), so
+  it can't own or keep anything. One narrow exception (D84): `FoundSkillScanner` reads skills from
   `~/.claude/skills/<name>/`, `~/.codex/skills/<name>/`,
   `~/.agents/skills/<name>/`, and the newest version of each plugin's
   `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/skills/<name>/`:
@@ -322,11 +326,12 @@ provider's `policyRevision`, bumped by hand when its policy changes, plus the
 executable's stat line) differs from the one saved after its last successful
 import, or when its tools name a path the CLI moved from, and retries a failed
 import on the next activation. That import lists tools and runs none; it never
-imports a CLI the owner did not add. Every import carries an
-`MCPImportIntent` (`.add`, `.update`, `.automatic`); only `.add` shares a
-family the owner does not have, and an Update or quiet import whose family is
-gone changes nothing. Every refresh of an existing family (Update, quiet
-re-import, carry-over, adoption) adds new tools Not Shared, frees an existing
+imports a CLI the owner did not add. Every MCP import, first-party or not, takes
+its turn in one queue and carries an `MCPImportIntent` (`.automatic` <
+`.signIn` < `.update` < `.add`). Only `.add` shares a family the owner does not
+have, and only when its server is on this Mac (D103); any other import whose
+family is gone changes nothing. Every refresh of an existing family (Update,
+quiet re-import, carry-over, adoption) adds new tools Not Shared, frees an existing
 id only for the upstream tool that held it, an import the owner did not start
 never shares a new tool, and a changed tool loses Always Allow through its
 security fingerprint. Do not special-case either rule. The synthesized candidate is owned by its provider,
@@ -472,7 +477,9 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
 - A tool that runs without asking may only be pointed at files inside the
   allowed folders, and never at a folder that holds a protected location
   (`requireReachablePaths`). Bridged tools are checked too: their server, not
-  the owner, picked the read-only label. A jq tool that runs without asking
+  the owner, picked the read-only label. The one exception is a tool whose
+  server is on another computer (`mcpBridgeRemoteHost`), which can't read this
+  Mac's files. A jq tool that runs without asking
   refuses module loading (`requireNoJQModuleLoading`), and a process tool
   refuses a URL or a path behind a protocol name (`PathError.urlOrProtocol`):
   ffprobe, tesseract, and pdftotext open those where a file is expected
@@ -484,6 +491,7 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   working directory: it is `/`, where a relative path names any file.
 - Send every network request through `PrivateNetworkSession.shared`, never
   `URLSession.shared`, which writes sign-in headers to a cache file on disk.
+  Only the Cloudflare helper's download has a session of its own.
 - Serialize JSON with `JSONSerialization.checkedData`; `data(withJSONObject:)`
   raises an uncatchable exception on non-finite numbers.
 - Read pipes and files with calls that return errors (`read(2)`/`poll(2)`,
@@ -499,6 +507,41 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   (`requirePendingCapacityLocked`, `PublicRequestRateLimiter`). Per-caller
   limits key on `LocalMCPServer.publicCaller`, and every way an OAuth client
   record is made goes through `requireRoomForClientLocked`.
+
+## MCP servers on other computers (D103)
+
+- `LocalMCPScanner.isLoopbackMCPURL` is the one test for "on this Mac", and
+  `ToolDefinition.mcpBridgeRemoteHost` the one host to name. Never take the host
+  from what a server says about itself, and never say that a remote tool acts on
+  this Mac, above all in an approval.
+- An address off this Mac must be HTTPS, and so must every sign-in endpoint its
+  server names, none of them on this Mac
+  (`MCPUpstreamOAuthClient.requireTrustworthy`).
+- Keys, own apps, and tokens live only in the Keychain, bound to the server's
+  address: `MCPServerAccessStore` (`MacRemote.upstream-mcp-access`) and
+  `MCPUpstreamOAuthStore` (`MacRemote.upstream-mcp-oauth`). `mcp-servers.json`,
+  `tools.json`, and fingerprints hold a header's name and the kind of its
+  source, never a value. Only MacRemote's own list may name the header for a
+  saved key (`apiKeyHeader`). Never show a saved secret, put one in a log or an
+  error, or send one to a connected app.
+- Read every reply through `MCPHTTPResponseBody.data`, which hides a repeated
+  credential, caps the size, and stops at the answer.
+- Every tool of a remote server starts Not Shared, on Add too. A quiet check
+  adds and updates tools and never removes one; only the owner's Refresh
+  (`.update`) removes. Never ask a server whose sign-in is lost: some list fewer
+  tools without one. Never import part of a tool list
+  (`MCPUpstreamToolCollector`).
+- Quiet checks (`queueRemoteToolChecks`) run only for imported servers, at most
+  once an hour, and only at launch, on activation, when the server's page opens,
+  and after an app's `tools/list`, whose reply never waits for one. Don't add a
+  timer for them.
+- Renew a sign-in only through `MCPUpstreamOAuthStore.refreshOnce`: services
+  replace the refresh token each time, so two renewals at once end the sign-in.
+  `MCPSignInRefresher` never opens a browser and does nothing while Keep
+  Sign-Ins Fresh is off. Forget a sign-in only when the server refused it, never
+  because it was unreachable.
+- Sign Out and Remove Server… delete the secrets on this Mac first and ask the
+  service to revoke them after, so both work offline.
 
 ## Skills over MCP (D84)
 
@@ -519,8 +562,8 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
 - Read upstream skills only on a connection MacRemote already opened to import,
   check, or refresh a server. Never launch a stdio server for skills, and never
   fetch upstream when a remote app lists skills. Skills are optional: their
-  read has its own short deadline after the tools, and a slow or failed read
-  costs only the skills.
+  read has its own short deadline after the tools. A slow or failed read never
+  fails the tools and keeps the skills saved earlier.
 - Look for found skills on this Mac only at launch and when the owner scans,
   never for an app's request. My Skills (D90) is read at launch, when its
   folder changes, and after a write to it. Like every scanner, run nothing and open no
@@ -588,6 +631,8 @@ preserving the three 2025 legacy shapes:
 - `name`: stable programmatic id.
 - `title`: human-readable display name.
 - `description`: concise behavior, argument, permission, and approval guidance.
+  A bridged tool gets its server's whole description, up to 8,192 characters,
+  unless the owner rewrote the summary. The saved summary stays the first 600.
 - `inputSchema`: JSON Schema object for accepted arguments.
 - `outputSchema`: JSON Schema object for structured results.
 - `annotations`: `readOnlyHint`, `destructiveHint`, `idempotentHint`,

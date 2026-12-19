@@ -212,7 +212,8 @@ public issues with secrets, tunnel URLs, OAuth tokens, or local command output.
   or a path behind a protocol name (`://`, `concat:/…`), which many programs
   fetch or open where a file is expected. A server that builds a path itself,
   or an HTTP MCP server reading a relative path in its own folder, is not
-  seen by this check. A jq tool that runs
+  seen by this check. A tool whose server is on another computer is not judged
+  by its paths: that server can't read this Mac's files. A jq tool that runs
   without asking refuses filters that load modules (`import`, `include`,
   `modulemeta`), because they read files by name.
   See [Native File Transfer](docs/ARCHITECTURE_SECURITY.md#native-file-transfer).
@@ -230,10 +231,14 @@ public issues with secrets, tunnel URLs, OAuth tokens, or local command output.
   artifact URL grants at most the 3 downloads of that single staged file before
   expiry.
 - Logs must redact tokens, authorization codes, refresh tokens, Cloudflare
-  credentials, Single Header values, and other secrets.
+  credentials, Single Header values, API keys, and other secrets.
 - Automatic MCP discovery only re-reads local configs; its cache at
   `~/Library/Application Support/MacRemote/mcp-scan-cache.json` stores hashed
   identities and a config fingerprint, never raw URLs, headers, or tokens.
+  After it, MacRemote contacts only servers the owner already imported: a
+  first-party CLI that changed, and a server on another computer whose tools
+  were last listed over an hour ago. See
+  [MCP Servers on Other Computers](#mcp-servers-on-other-computers).
 - A scan never starts a stdio server named in another app's config file. Such a
   server starts only when the owner imports or checks it. If a refreshed server
   relabels a shared tool that asked first as read-only, the tool becomes Not
@@ -264,6 +269,85 @@ public issues with secrets, tunnel URLs, OAuth tokens, or local command output.
   Anthropic and generic MCP fallback behavior and does not imply that the Swift
   server embeds the OpenAI Apps SDK. See OpenAI's
   [MCP server guide](https://developers.openai.com/plugins/build/mcp-server).
+
+## MCP Servers on Other Computers
+
+An MCP server is a program that offers tools to AI apps. The owner can add one
+that runs on another computer, such as Notion's or GitHub's, by its `https://`
+address. Connected apps then use its tools through this Mac. The mechanisms are
+in
+[Servers on other computers](docs/ARCHITECTURE_SECURITY.md#servers-on-other-computers-and-their-api-keys).
+
+**Where secrets are kept.**
+
+- API keys, client IDs and secrets, and sign-in tokens are kept only in this
+  Mac's Keychain, in items marked to stay on this Mac. They are not in
+  MacRemote's files, Activity, or an approval. MacRemote has no server of its
+  own to send them to.
+- An API key goes only to the address it was entered for. A sign-in goes only
+  to its server and to the sign-in service that server names.
+- MacRemote never gives a connected app a key or a token. When a server repeats
+  one in a reply, MacRemote replaces that copy with `[hidden]`.
+- The address itself is saved as plain text in files that only the owner's
+  account can read. If a service puts a secret inside the address, the secret
+  is in those files too. Use an API key instead when the service offers one.
+
+**What does leave the Mac.** The arguments of a call go to the service, and the
+result goes to the app that made the call. Both can read all of it. The
+credentials stay on the Mac; the content does not.
+
+**When MacRemote uses the network.**
+
+- When the owner adds, imports, refreshes, or signs in to a server, presses
+  **Scan This Mac**, or opens the page of a server that was not checked yet.
+- When an app calls one of its tools.
+- For an imported server, when its tools were last listed over an hour ago:
+  at launch, when MacRemote comes to the front, when the server's page opens,
+  and when an app asks for the tool list. This runs no tool. It has no switch:
+  removing the server stops it, and so does signing out of one that uses a
+  sign-in.
+- At launch and every 30 minutes, to renew a sign-in that has expired or will
+  within 35 minutes. No browser opens. Turn off **Keep Sign-Ins Fresh** in Settings › General to stop
+  this. MacRemote then renews an expired sign-in only when a tool call or a
+  check of its tools needs it.
+- When the owner signs out, removes the server, or changes its sign-in, to ask
+  the service to end the old sign-in. The copy on this Mac is deleted first, so
+  this works offline too. The service then never hears of it and keeps the
+  sign-in until it expires.
+
+All of this happens in MacRemote on this Mac. Nothing works while the Mac
+sleeps or MacRemote is closed.
+
+**What a hostile or hacked server can do.**
+
+- Read and keep everything apps send it, and do anything the owner's key or
+  sign-in allows on that service.
+- Return false results, or text written to steer the AI app that reads it. If
+  that app can also use other tools here, it could be led to read a file with a
+  File Transfer tool, which doesn't ask, and pass it on in a call to a tool the
+  server calls read-only, which doesn't ask either. Share with each app only
+  the tools it needs.
+- Label a tool read-only when it isn't, so that it runs without asking once the
+  owner shares it, or change what a tool does without changing its
+  description.
+- Change the description of a shared tool. Apps get the new text after the next
+  check, and the owner is not asked.
+
+**What it cannot do.**
+
+- Read a file or run a command on this Mac. MacRemote connects to the server,
+  never the other way round.
+- Get the key or sign-in MacRemote keeps for another server, or redirect a
+  request that carries its own to another host.
+- Share its own tools. Each one starts Not Shared, and a tool that asked first
+  becomes Not Shared if the server relabels it read-only. A tool whose inputs
+  change loses Always Allow.
+- Approve anything, or pass for another service in the Approval window: the host
+  shown there comes from the address the owner entered.
+
+When **Sign In…** opens the browser, check that the page belongs to the service
+you added. A server chooses that page, and one that sends you to another
+service's sign-in is trying to get a sign-in meant for that service.
 
 ## Reliability and Denial of Service
 

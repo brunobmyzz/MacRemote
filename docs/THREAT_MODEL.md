@@ -8,6 +8,8 @@ configuration app, a loopback-only MCP HTTP server, a command runner, an OAuth
 authorization flow, and an app-managed Cloudflare Tunnel integration. Local,
 the app-managed Cloudflare public link, and sharing on the owner's tailnet
 through Tailscale Serve (D93, off by default) are the product connection paths.
+MacRemote also calls out: to MCP servers on this Mac, and to ones on other
+computers that the owner adds (D103).
 
 The most sensitive asset is the local Mac user session. A successful compromise
 could run local commands, read local data, manipulate local apps through exposed
@@ -32,6 +34,9 @@ Untrusted or attacker-controlled actors:
 - anyone who learns or guesses the public MCP URL;
 - malicious or compromised remote MCP clients;
 - prompt-injected model behavior that attempts unexpected tool calls;
+- an MCP server the owner added, above all one on another computer: its tool
+  names, labels, and descriptions, its results and questions, its skills, and
+  the sign-in details it publishes;
 - attacker-controlled MCP request fields, JSON-RPC inputs, OAuth client names,
   redirect URIs, tool parameters, and HTTP headers;
 - attacker-controlled browser `Origin` values and CORS preflight requests;
@@ -63,6 +68,8 @@ Core boundaries:
   `capability-host` and scope `music-app+musickit+keychain`, owns protected
   MusicKit authorization, Keychain credentials, and Music.app Automation, and
   does not provide a network proxy;
+- MacRemote to MCP servers on other computers, over HTTPS, with a key or a
+  sign-in from the Keychain (D103);
 - public `/artifact/<token>` route to short-lived artifact files;
 - native File Transfer tools to the local filesystem (read/write), inside the
   folders the owner allowed;
@@ -136,22 +143,75 @@ forwarded-host header cannot manufacture icon or website origins; a request
 for any other host is refused with `421`.
 
 Upstream sign-in (D62) adds a second, outbound OAuth role: MacRemote as a
-client of a local MCP server such as Paste. The risks are a hostile local
-server steering MacRemote to a remote authorization page, a reply forged on
-the loopback listener, and token exposure. MacRemote refuses sign-in endpoints
-that are neither HTTPS nor on this Mac, binds the reply listener to
-`127.0.0.1` on a system-chosen port for one attempt only, ties the reply to a
-random `state`, exchanges the code with a PKCE verifier and the `resource`
-indicator, and stores the result in the Keychain rather than in the tool
-registry, logs, or fingerprints. A server that answers 401 can only make
-MacRemote show **Sign In…**; it cannot make MacRemote open anything without
-the user clicking that verb.
+client of an MCP server, such as Paste on this Mac or Notion on the internet.
+The risks are a hostile server steering MacRemote to an authorization page of
+its choice, a reply forged on the loopback listener, and token exposure.
+MacRemote refuses sign-in endpoints that are neither HTTPS nor on this Mac,
+binds the reply listener to `127.0.0.1` for one attempt only, on a system-chosen
+port (a fixed one for an app the owner registered), ties the reply to a random
+`state`, exchanges the code with a PKCE verifier and the `resource` indicator,
+and stores the result in the Keychain rather than in the tool registry, logs, or
+fingerprints. A server that answers 401 can only make MacRemote read the sign-in
+details it publishes and show **Sign In…**; no page opens in the browser until
+the user clicks that verb.
 
 A server on another computer (D103) is used only after the owner adds its HTTPS
-address to MacRemote. It can't send MacRemote to a sign-in address on this Mac,
-and it can't answer for another server: tokens and API keys are bound to the
-address they were entered for. It can read every argument of a call it gets and
-can return anything, so its tools' results are as untrusted as any web page.
+address to MacRemote. Assume it is hostile, or was hacked after the owner added
+it.
+
+It can:
+
+- read and keep every argument of the calls it gets, and use the owner's key or
+  sign-in on its own service as far as that key or sign-in allows;
+- return anything. Its results, descriptions, errors, and questions are as
+  untrusted as any web page, and they reach a model that may have other tools.
+  The worst ordinary path is a pair of unasked calls: text from the server leads
+  the model to read a file with a shared File Transfer tool, then to pass it to a
+  shared tool that the server labeled read-only. MacRemote does not track where
+  an argument came from. The limits are the owner's: which tools each app gets,
+  and which folders File Transfer reaches;
+- mislabel a tool. Nothing can check that a remote "read-only" tool only reads,
+  so sharing one means trusting the server. The same holds for Always Allow: a
+  tool can change what it does while its listing stays the same;
+- rewrite the description of a shared tool, or the text of a shared skill. The
+  next hourly check delivers it to apps, and the owner is not asked. Activity
+  has a line only when a tool's name, inputs, label, or the first 600 characters
+  of its description changed, or the skills did;
+- publish sign-in details that name another service's sign-in page. If the owner
+  approves there, and that service ignores the `resource` it was asked for, the
+  token it issues goes to the hostile server. Many honest servers use a sign-in
+  host of another name, so MacRemote can't refuse this. The owner has to see
+  that the page belongs to the service they added;
+- have MacRemote fetch sign-in details from HTTPS addresses it names, the
+  owner's own network included, without a click. Such a request carries no
+  credentials, needs a valid certificate for that name, and its reply is not
+  passed back. An address on this Mac is refused as it is written, but MacRemote
+  does not resolve names, so a name that leads to this Mac passes.
+
+It cannot:
+
+- read a file or run a command on this Mac by itself: MacRemote opens every
+  connection, and what a server asks MacRemote for is refused or ignored, except
+  a question to the person (D82);
+- get a key or sign-in MacRemote keeps for another server. Both are looked up by
+  the address a request goes to, sign-in endpoints must be HTTPS, and a redirect
+  to another host is not followed;
+- share a tool. Each of its tools starts Not Shared, whoever started the import,
+  and a tool that asked first and is now labeled read-only goes back to Not
+  Shared;
+- approve a call, or hide where one goes. The approval names the host from the
+  address the owner entered. Only the part of the tool's name after the server's
+  name is the server's own text;
+- use up the Mac with a long answer: one response is cut off at 32 MiB, a tool
+  list at 50 pages or 2,000 tools, a call at the tool's timeout, and a skills
+  read at 10 seconds.
+
+The key or sign-in for such a server stays in the Keychain. It is never in a
+file MacRemote writes, a log, an approval, or a fingerprint. Another program
+running as the owner can edit `mcp-servers.json`, but a row pointed at another
+address finds no key and no sign-in there. The tables of what is kept where, and
+of when MacRemote uses the network, are in
+[Servers on other computers](ARCHITECTURE_SECURITY.md#servers-on-other-computers-and-their-api-keys).
 
 Claimless `server/discover` is handled as an unknown legacy method, which lets a
 dual-era client fall back automatically to `initialize`. Legacy `2025-11-25`,
@@ -502,7 +562,8 @@ read-only gets the same check on every string in its arguments, trimmed as a
 server might trim it; only text of several lines is left alone. A stdio MCP
 server starts in the same empty folder, not where the app started (`/`,
 where `Users/name/.ssh/id_rsa` names a real file), so a relative path names
-nothing. The check is by the shape of each value, so it does not see a path
+nothing. A server on another computer can't open this Mac's files, so its
+tools are not checked this way (D103). The check is by the shape of each value, so it does not see a path
 a program or server builds itself: from an option value such as
 `--file=/path`, from some other encoding, against a folder of its own (an
 HTTP MCP server runs outside MacRemote, in whatever folder it started in), or
@@ -728,7 +789,7 @@ descriptors. Unknown-tool suggestions are informational and never dispatch a
 different tool automatically.
 
 Logs and diagnostics can leak secrets. Audit logs must redact tokens,
-authorization codes, refresh tokens, Single Header values, Cloudflare
+authorization codes, refresh tokens, Single Header values, API keys, Cloudflare
 credentials, request headers, and full command output by default.
 
 Local MCP discovery reads local agent config files. At launch and on activation
@@ -738,7 +799,11 @@ Support/MacRemote/mcp-scan-cache.json`. That cache must store only hashed
 seen-identities and a config fingerprint; it must never persist raw endpoint
 URLs, request headers, or tokens, so a leaked cache file cannot reveal upstream
 MCP endpoints or secrets. Passive discovery must not probe, import, or expose any
-server. A manual scan asks only HTTP servers that are already running. A stdio
+server. After it, MacRemote asks again only servers the owner already imported:
+a first-party CLI that changed (D86), and a server on another computer whose
+tools were last listed over an hour ago (D103). Both follow the same rules: new
+tools start Not Shared, and a changed tool loses Always Allow. A manual scan
+asks only HTTP servers that are already running. A stdio
 server is a command line from another app's config file, so a scan never
 launches one; it starts only when the owner imports or checks that server. A
 server also describes its own tools: when a refresh relabels a shared tool that
@@ -810,7 +875,9 @@ Controls:
 MacRemote reads bridged skills only from servers it already talks to on import,
 check, or refresh, within their own short deadline after the tools, never
 launches a stdio server to look for them, and never fetches upstream when a
-remote app asks for `skills/list`. Skill text is not tool
+remote app asks for `skills/list`. An app's `tools/list` can start the hourly
+check of a server on another computer, which reads its skills too, but the app's
+answer does not wait for it. Skill text is not tool
 output and changes no approval decision: tools still ask first exactly as
 before. Skills are a deliberate exception to CLI-DISCOVERY-SPEC §4.1 R10
 ("harvested text is data, never instructions"): a skill exists to instruct, so
@@ -984,6 +1051,10 @@ High:
   approved call created it, storing more than the approved size, or a second
   call writing a file whose upload is used, expired, another app's, or bound
   to other arguments;
+- an API key or sign-in for an MCP server sent to any other address, over plain
+  HTTP off this Mac, or to a connected app (D103);
+- a tool of a server on another computer shared without the owner's choice, or
+  an approval that says such a call stays on this Mac;
 - persistent client tool policies applied to the wrong OAuth client or resource;
 - stale Always Allow policies accepted after a tool's executable authority,
   validation contract, capability, permission requirements, credential binding,
@@ -1025,6 +1096,9 @@ Medium:
   pending-approval queue for every other app;
 - a cancelled approval or execution-slot wait continuing to execute, or a
   request staying approvable after its app disconnected or its wait expired;
+- a quiet tool check removing tools or their sharing, or a renewal opening a
+  browser, ending a sign-in because the server was only unreachable, or running
+  after the owner turned it off;
 - an upstream task id reaching an app, or an upstream task left running after
   MacRemote's call ended;
 - a bridged server's question approving anything, appearing in the Approval
