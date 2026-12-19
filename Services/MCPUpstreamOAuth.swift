@@ -799,20 +799,25 @@ struct MCPUpstreamOAuthClient: Sendable {
         throw MCPUpstreamOAuthError.signInRequired(serverName: serverName)
     }
 
-    /// Revokes the sign-in when the server offers revocation, then forgets it.
-    /// The refresh token goes first: it is the one that lasts.
-    func signOut(serverURL: String) async {
+    /// Forgets the sign-in at once, so signing out never waits for the server
+    /// and works offline. The returned task then tells the server to revoke
+    /// the tokens, if it offers that. The refresh token goes first: it is the
+    /// one that lasts.
+    @discardableResult
+    func signOut(serverURL: String) -> Task<Void, Never> {
         let credential = store.credential(for: serverURL)
         store.remove(for: serverURL)
-        guard let credential, let revocation = credential.revocationEndpoint else { return }
-        for (kind, token) in [("refresh_token", credential.refreshToken), ("access_token", credential.accessToken)] {
-            guard let token, !token.isEmpty else { continue }
-            _ = try? await postForm(
-                revocation,
-                fields: ["token": token, "token_type_hint": kind],
-                as: Registration(credential),
-                serverURL: serverURL
-            )
+        return Task {
+            guard let credential, let revocation = credential.revocationEndpoint else { return }
+            for (kind, token) in [("refresh_token", credential.refreshToken), ("access_token", credential.accessToken)] {
+                guard let token, !token.isEmpty else { continue }
+                _ = try? await postForm(
+                    revocation,
+                    fields: ["token": token, "token_type_hint": kind],
+                    as: Registration(credential),
+                    serverURL: serverURL
+                )
+            }
         }
     }
 

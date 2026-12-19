@@ -123,11 +123,32 @@ final class AppModel {
     /// the Tools page shows progress on exactly one row.
     var mcpSignInServerID: String?
     var mcpSignInErrorMessage: String?
+    /// The service won't register MacRemote, so signing in takes an app the
+    /// owner registers, and the error offers Sign-In Options… (SPEC D103).
+    var mcpSignInNeedsOwnApp = false
+    @ObservationIgnored private var mcpSignInTask: Task<Void, Never>?
     /// The HTTP server candidate a Tools page is checking on open.
     var localMCPCheckingServerID: String?
     /// The candidate of a server the owner just added in MacRemote (D94).
     /// The Tools page opens its page and clears this.
     var addedMCPServerCandidateID: String?
+    /// When each MCP server on another computer last listed its tools, by
+    /// `toolCheckKey(for:)` (SPEC D103).
+    var remoteToolCheckDates: [String: Date] {
+        didSet {
+            userDefaults.set(remoteToolCheckDates, forKey: Self.remoteToolCheckDatesKey)
+        }
+    }
+    /// When such a check last failed, so a server in trouble is left alone
+    /// for a while.
+    @ObservationIgnored var failedToolCheckDates: [String: Date] = [:]
+    /// Keep Sign-Ins Fresh (Settings › General, SPEC D103).
+    var keepSignInsFresh: Bool {
+        didSet {
+            userDefaults.set(keepSignInsFresh, forKey: Self.keepSignInsFreshKey)
+        }
+    }
+    @ObservationIgnored var signInRefresherTask: Task<Void, Never>?
     var cliScanState: CLIScanState = .idle
     var cliScanSourceFailures: [CLIScanSource: String] = [:]
     /// DL-11 scan memory: candidates, last-scan date, seen-set, fingerprints.
@@ -141,9 +162,9 @@ final class AppModel {
     /// The last quiet MCP refresh, which keeps activations within five
     /// seconds from rescanning again. Internal so a test can step past that.
     var lastQuietMCPRefreshDate: Date?
-    /// A refresh found a manual scan running, so the scan runs the
-    /// first-party check that refresh owed when it finishes (D86).
-    @ObservationIgnored private var firstPartyCheckAfterScan = false
+    /// A refresh found a manual scan running, so the scan runs the quiet
+    /// checks that refresh owed when it finishes (D86, D103).
+    @ObservationIgnored private var quietChecksAfterScan = false
     @ObservationIgnored private var mcpActivationObserver: NSObjectProtocol?
     /// R16 — tools whose binary changed signing identity since they were
     /// added, keyed by tool ID, with the identity the file has now. Drives the
@@ -322,6 +343,8 @@ final class AppModel {
     private static let knownToolFingerprintsKey = "MacRemote.knownToolFingerprints"
     private static let gitPresetToolsAskFirstKey = "MacRemote.gitPresetToolsAskFirst"
     private static let firstPartyImportStatsKey = "MacRemote.firstPartyImportStats"
+    private static let remoteToolCheckDatesKey = "MacRemote.mcp.toolCheckDates"
+    private static let keepSignInsFreshKey = "MacRemote.mcp.keepSignInsFresh"
 
     /// One of the two Git tools the first private builds added from the
     /// Library, still labeled read-only.
@@ -406,9 +429,10 @@ final class AppModel {
     /// without Cloudflare credentials.
     private let cloudflareRunTokenStore: CloudflareRunTokenStore
     private let processRunner = ProcessRunner()
-    private let localMCPScanner: LocalMCPScanner
-    private let upstreamOAuth: MCPUpstreamOAuthClient
-    private let upstreamOAuthStore: MCPUpstreamOAuthStore
+    let localMCPScanner: LocalMCPScanner
+    let upstreamOAuth: MCPUpstreamOAuthClient
+    let upstreamOAuthStore: MCPUpstreamOAuthStore
+    let mcpServerAccessStore: MCPServerAccessStore
     private let cliScanner: LocalCLIScanner
     private let provenanceInspector: any ToolProvenanceInspecting
     /// Saved tools that failed validation at startup remain visible and are
@@ -447,6 +471,7 @@ final class AppModel {
         localMCPScanner: LocalMCPScanner = LocalMCPScanner(),
         upstreamOAuthStore: MCPUpstreamOAuthStore = .shared,
         upstreamOAuthClient: MCPUpstreamOAuthClient? = nil,
+        mcpServerAccessStore: MCPServerAccessStore = .shared,
         cliScanner: LocalCLIScanner = LocalCLIScanner(),
         locateTailscale: @escaping @Sendable () -> String? = TailnetService.installedCommandPath,
         provenanceInspector: any ToolProvenanceInspecting = SecStaticCodeProvenanceInspector(),
@@ -513,13 +538,17 @@ final class AppModel {
         )
         self.toolSurfaceRuntime = ToolSurfaceRuntime(
             environment: Self.toolEnvironment,
-            artifactStore: artifactStore
+            artifactStore: artifactStore,
+            mcpBridgeClient: MCPHTTPBridgeClient(oauthStore: upstreamOAuthStore, accessStore: mcpServerAccessStore)
         )
         self.localMCPScanner = localMCPScanner
         let detectedProviders = localMCPScanner.detectedFirstPartyProviders()
         self.installedFirstPartyProviders = detectedProviders.map(\.provider)
         self.installedFirstPartyExecutablePaths = Self.executablePaths(of: detectedProviders, using: localMCPScanner)
         self.firstPartyImportStats = userDefaults.dictionary(forKey: Self.firstPartyImportStatsKey) as? [String: String] ?? [:]
+        self.remoteToolCheckDates = userDefaults.dictionary(forKey: Self.remoteToolCheckDatesKey) as? [String: Date] ?? [:]
+        self.keepSignInsFresh = Self.loadBool(Self.keepSignInsFreshKey, from: userDefaults, defaultValue: true)
+        self.mcpServerAccessStore = mcpServerAccessStore
         self.upstreamOAuthStore = upstreamOAuthStore
         self.upstreamOAuth = upstreamOAuthClient ?? MCPUpstreamOAuthClient(
             store: upstreamOAuthStore,
@@ -758,6 +787,11 @@ final class AppModel {
             guard let self else { return }
             if case .identityChanged = await self.revalidateToolProvenance(toolID: tool.id) {
                 throw ToolValidationError.identityChanged(tool.name)
+            }
+        }
+        self.toolSurfaceRuntime.setSignInRequiredHandler { [weak self] tool in
+            Task { @MainActor in
+                self?.noteSignInRequired(by: tool)
             }
         }
 
@@ -2170,13 +2204,14 @@ final class AppModel {
                 configSnapshot: liveSnapshot,
                 date: now
             )
-            // A first-party check a refresh deferred to this scan runs now,
-            // and an import that waited for the scan takes its turn.
-            if firstPartyCheckAfterScan {
-                firstPartyCheckAfterScan = false
+            // The quiet checks a refresh deferred to this scan run now, and
+            // an import that waited for the scan takes its turn.
+            if quietChecksAfterScan {
+                quietChecksAfterScan = false
                 queueAutomaticFirstPartyImports(from: marked)
+                queueRemoteToolChecks()
             }
-            startNextQueuedFirstPartyRefresh()
+            startNextQueuedMCPImport()
         }
     }
 
@@ -2242,9 +2277,9 @@ final class AppModel {
     func refreshLocalMCPDiscovery(trigger: DiscoveryRefreshTrigger) {
         guard trigger != .manual else { return }
         guard !localMCPScanState.isScanning else {
-            // The scan running now covers the rescan; the first-party check
-            // this refresh owes runs when it finishes (D86).
-            firstPartyCheckAfterScan = true
+            // The scan running now covers the rescan; the quiet checks this
+            // refresh owes run when it finishes (D86, D103).
+            quietChecksAfterScan = true
             return
         }
 
@@ -2257,6 +2292,7 @@ final class AppModel {
             // stat line was never saved), so try it once more. A provider
             // already running or waiting gets no second attempt (D86).
             queueAutomaticFirstPartyImports(from: localMCPScanState.candidates)
+            queueRemoteToolChecks()
             return
         }
 
@@ -2274,8 +2310,8 @@ final class AppModel {
             let configuredCandidates = await scanner.configuredCandidatesForReconciliation()
             guard !localMCPScanState.isScanning else {
                 // A manual scan started meanwhile. It reconciles and saves
-                // what it finds, then runs the first-party check.
-                firstPartyCheckAfterScan = true
+                // what it finds, then runs the quiet checks.
+                quietChecksAfterScan = true
                 return
             }
             reconcileImportedMCPTools(with: configuredCandidates)
@@ -2285,6 +2321,7 @@ final class AppModel {
             persistMCPScanCacheQuiet(configSnapshot: liveSnapshot, date: now)
             refreshInstalledFirstPartyProviders()
             queueAutomaticFirstPartyImports(from: candidates)
+            queueRemoteToolChecks()
 
             let newCount = candidates.count(where: \.isNewSinceLastScan)
             if previousSnapshot != liveSnapshot || newCount > 0 {
@@ -2361,7 +2398,7 @@ final class AppModel {
         return cache
     }
 
-    private static func hashBridgeIdentity(_ identity: String) -> String {
+    static func hashBridgeIdentity(_ identity: String) -> String {
         SHA256.hash(data: Data(identity.utf8))
             .map { String(format: "%02x", $0) }
             .joined()
@@ -2436,18 +2473,33 @@ final class AppModel {
         installedFirstPartyProviders.filter { importedFirstPartyMCPTools(for: $0).isEmpty }
     }
 
-    /// True while a first-party import runs or waits its turn.
+    /// True while any MCP import runs or waits its turn.
     var hasPendingFirstPartyImports: Bool {
-        localMCPWorkingServerID != nil || !queuedFirstPartyImports.isEmpty
+        localMCPWorkingServerID != nil || !queuedMCPImports.isEmpty
+    }
+
+    /// True while this server's import runs or waits its turn.
+    func hasPendingImport(candidateID: String) -> Bool {
+        isImportingLocalMCPServer(candidateID: candidateID) || queuedMCPImports.contains { job in
+            switch job.server {
+            case .provider(let provider): firstPartyMCPCandidate(for: provider)?.id == candidateID
+            case .candidate(let id): id == candidateID
+            }
+        }
     }
 
     /// Why an MCP import runs (D86). Only `.add`, the owner pressing Add or
-    /// Import, may share a tool the owner has not seen. An Update or
-    /// automatic import whose family was removed before it commits changes
-    /// nothing. Ordered so that merging two waiting jobs keeps the stronger
-    /// one, and only the owner's Add is ever `.add`.
+    /// Import, may share a tool the owner has not seen. Any other import
+    /// whose family was removed before it commits changes nothing. For a
+    /// server on another computer only `.update` removes a tool the server
+    /// stopped listing (D103). Ordered so that merging two waiting jobs keeps
+    /// the stronger one, and only the owner's Add is ever `.add`.
     enum MCPImportIntent: Int, Comparable, Sendable {
+        /// MacRemote's own quiet check.
         case automatic
+        /// The owner signed in to the server or changed its Sign-In Options….
+        case signIn
+        /// The owner's Update or Refresh.
         case update
         case add
 
@@ -2460,7 +2512,7 @@ final class AppModel {
     /// other discovered MCP server. Imports the owner did not ask for come
     /// from `queueAutomaticFirstPartyImports` (D86).
     func importFirstPartyMCPProvider(_ provider: FirstPartyMCPProvider, intent: MCPImportIntent) {
-        enqueueFirstPartyImports([provider], intent: intent)
+        enqueueMCPImports([.provider(provider)], intent: intent)
     }
 
     /// Re-imports every first-party provider that already has bridged tools,
@@ -2471,7 +2523,7 @@ final class AppModel {
         let providers = installedFirstPartyProviders.filter {
             !importedFirstPartyMCPTools(for: $0).isEmpty
         }
-        enqueueFirstPartyImports(providers, intent: .update)
+        enqueueMCPImports(providers.map { .provider($0) }, intent: .update)
         return providers.count
     }
 
@@ -2493,7 +2545,7 @@ final class AppModel {
                 name: candidate.name
             ), let command = candidate.command,
                 candidate.id != localMCPWorkingServerID,
-                !queuedFirstPartyImports.contains(where: { $0.provider.id == provider.id }) else {
+                !queuedMCPImports.contains(where: { $0.server == .provider(provider) }) else {
                 // Running or waiting already: this refresh adds no attempt.
                 return nil
             }
@@ -2518,7 +2570,7 @@ final class AppModel {
         let ordered = FirstPartyMCPProviderCatalog.providers.filter { provider in
             due.contains { $0.id == provider.id }
         }
-        enqueueFirstPartyImports(ordered, intent: .automatic)
+        enqueueMCPImports(ordered.map { .provider($0) }, intent: .automatic)
         return !ordered.isEmpty
     }
 
@@ -2528,64 +2580,80 @@ final class AppModel {
         "policy \(provider.policyRevision);\(MCPConfigLocator.executableStatLine(path: command))"
     }
 
-    private func enqueueFirstPartyImports(_ providers: [FirstPartyMCPProvider], intent: MCPImportIntent) {
-        for provider in providers {
-            if let index = queuedFirstPartyImports.firstIndex(where: { $0.provider.id == provider.id }) {
-                // One job per provider keeps the stronger intent: the
-                // owner's Update over a quiet one, and Add only when the
-                // owner pressed Add.
-                queuedFirstPartyImports[index].intent = max(queuedFirstPartyImports[index].intent, intent)
+    private func enqueueMCPImports(_ servers: [QueuedMCPImport.Server], intent: MCPImportIntent) {
+        for server in servers {
+            if let index = queuedMCPImports.firstIndex(where: { $0.server == server }) {
+                // One job per server keeps the stronger intent: the owner's
+                // Update over a quiet one, and Add only when the owner
+                // pressed Add.
+                queuedMCPImports[index].intent = max(queuedMCPImports[index].intent, intent)
             } else {
-                queuedFirstPartyImports.append(QueuedFirstPartyImport(provider: provider, intent: intent))
+                queuedMCPImports.append(QueuedMCPImport(server: server, intent: intent))
             }
         }
-        startNextQueuedFirstPartyRefresh()
+        startNextQueuedMCPImport()
     }
 
     /// Starts the next waiting import unless a scan or another import is
     /// running; each of those calls this again when it ends, so a queued
-    /// import is never dropped.
-    private func startNextQueuedFirstPartyRefresh() {
+    /// import is never dropped. What the owner asked for goes ahead of the
+    /// quiet imports.
+    private func startNextQueuedMCPImport() {
         guard localMCPWorkingServerID == nil,
               !localMCPScanState.isScanning,
-              !queuedFirstPartyImports.isEmpty else { return }
-        let next = queuedFirstPartyImports.removeFirst()
-        if next.intent != .automatic {
+              !queuedMCPImports.isEmpty else { return }
+        let next = queuedMCPImports.remove(at: queuedMCPImports.firstIndex { $0.intent != .automatic } ?? 0)
+        switch next.server {
+        case .provider(let provider):
+            runFirstPartyImport(provider, intent: next.intent)
+        case .candidate(let id):
+            runLocalMCPImport(candidateID: id, intent: next.intent)
+        }
+    }
+
+    private func runFirstPartyImport(_ provider: FirstPartyMCPProvider, intent: MCPImportIntent) {
+        if intent != .automatic {
             // The owner is trying again; a quiet retry leaves their error up.
-            firstPartyImportErrors[next.provider.id] = nil
+            firstPartyImportErrors[provider.id] = nil
         }
         // Each job runs the executable installed now, so an Update after the
         // CLI moved lists the new path. The candidate a refresh found also
         // carries the config rows folded into it, which adoption needs, so
         // it is kept while it still names that executable.
-        let current = localMCPScanner.firstPartyCandidate(for: next.provider)
-        var candidate = firstPartyMCPCandidate(for: next.provider)
+        let current = localMCPScanner.firstPartyCandidate(for: provider)
+        var candidate = firstPartyMCPCandidate(for: provider)
         if let current, candidate?.command != current.command {
             localMCPScanState = localMCPScanState.insertingCandidate(current)
             candidate = current
         }
         guard current != nil, let candidate else {
-            let message = "\(next.provider.name) is not installed on this Mac."
-            if next.intent != .automatic {
-                firstPartyImportErrors[next.provider.id] = message
+            let message = "\(provider.name) is not installed on this Mac."
+            if intent != .automatic {
+                firstPartyImportErrors[provider.id] = message
             }
             appendLog(level: .warning, message)
             refreshInstalledFirstPartyProviders()
-            startNextQueuedFirstPartyRefresh()
+            startNextQueuedMCPImport()
             return
         }
-        runLocalMCPImport(candidateID: candidate.id, intent: next.intent)
+        runLocalMCPImport(candidateID: candidate.id, intent: intent)
     }
 
-    private struct QueuedFirstPartyImport {
-        let provider: FirstPartyMCPProvider
+    private struct QueuedMCPImport {
+        enum Server: Equatable {
+            case provider(FirstPartyMCPProvider)
+            /// Any other server, by the id every scan gives its config row.
+            case candidate(String)
+        }
+
+        let server: Server
         var intent: MCPImportIntent
     }
 
-    /// First-party servers waiting for their turn: Add, Update, "Update from
-    /// Catalog", the MCP Servers page, and the quiet imports of D86 share
-    /// this queue.
-    private var queuedFirstPartyImports: [QueuedFirstPartyImport] = []
+    /// Servers waiting for their turn: Add, Update, "Update from Catalog",
+    /// the MCP Servers page, and the quiet imports of D86 and D103 share this
+    /// queue.
+    private var queuedMCPImports: [QueuedMCPImport] = []
 
     private func recordFirstPartyImport(providerID: String, stamp: String) {
         firstPartyImportStats[providerID] = stamp
@@ -2632,19 +2700,19 @@ final class AppModel {
         return carried
     }
 
-    /// Imports or refreshes one discovered MCP server for the owner: Import
-    /// is `.add`, Refresh is `.update`. A first-party CLI's server takes its
-    /// turn in the first-party queue, like its Add and Update buttons (D86).
+    /// Imports or refreshes one discovered MCP server: Import is `.add`,
+    /// Refresh is `.update`. It takes its turn in the one import queue, so
+    /// nothing the owner asks for is lost to an import already running.
     func importLocalMCPServer(candidateID: String, intent: MCPImportIntent) {
         if let candidate = localMCPScanState.candidate(id: candidateID),
            let provider = FirstPartyMCPProviderCatalog.provider(
                forCandidateSource: candidate.source,
                name: candidate.name
            ) {
-            enqueueFirstPartyImports([provider], intent: intent)
+            enqueueMCPImports([.provider(provider)], intent: intent)
             return
         }
-        runLocalMCPImport(candidateID: candidateID, intent: intent)
+        enqueueMCPImports([.candidate(candidateID)], intent: intent)
     }
 
     // MARK: Servers the owner added in MacRemote (D94)
@@ -2657,8 +2725,14 @@ final class AppModel {
     /// Adds a server to MacRemote's own list, rescans the configs, and
     /// imports it with `.add`: the owner just chose this server, so starting
     /// it is what they asked for. A failed import leaves it listed with its
-    /// error, like any other server. Returns why it was not added, or nil.
-    func addMCPServer(name: String, server: AddedMCPServers.Server) -> String? {
+    /// error, like any other server. For an address, `signIn` says how
+    /// MacRemote gets in; what is secret goes to the Keychain, never to the
+    /// list. Returns why it was not added, or nil.
+    func addMCPServer(
+        name: String,
+        server: AddedMCPServers.Server,
+        signIn: MCPServerSignInOptions = MCPServerSignInOptions()
+    ) -> String? {
         // A scan running now may have read the list already; adding after
         // it finishes keeps the new row from being missed.
         guard !localMCPScanState.isScanning else {
@@ -2669,7 +2743,11 @@ final class AppModel {
             return AddedMCPServers.Problem.commandNotFound(executable).localizedDescription
         }
         do {
-            try addedMCPServerList.add(name: name, server: server)
+            if case .address(let text, _) = server {
+                try addRow(name: name, address: text, signIn: signIn)
+            } else {
+                try addedMCPServerList.add(name: name, server: server)
+            }
         } catch {
             return error.localizedDescription
         }
@@ -2688,28 +2766,33 @@ final class AppModel {
         return nil
     }
 
+    /// False for a server on this Mac while any import runs: the import may
+    /// be this server's under another row (the same command added twice), and
+    /// finishing after the rescan would bring its tools back. A server on
+    /// another computer has only its own row, and an import of it that
+    /// finishes late looks for that row, so it can go at any time.
+    func canRemoveAddedMCPServer(_ candidate: LocalMCPServerCandidate) -> Bool {
+        localMCPWorkingServerID == nil || candidate.remoteHost != nil
+    }
+
     /// Removes every row of MacRemote's own list that declares this server,
-    /// then rescans. Reconciliation removes its tools and their Always Allow
-    /// settings unless another app still lists it. Refused while any import
-    /// runs: the import may be this server's under another row (the same
-    /// command added twice), and finishing after the rescan would bring its
-    /// tools back. Returns why it was not removed, or nil.
+    /// forgets how to sign in to it, then rescans. Reconciliation removes its
+    /// tools and their Always Allow settings unless another app still lists
+    /// it. Returns why it was not removed, or nil.
     func removeAddedMCPServer(candidateID: String) -> String? {
         guard let candidate = localMCPScanState.candidate(id: candidateID) else {
             return "Scan this Mac before removing that MCP server."
         }
-        guard localMCPWorkingServerID == nil else {
+        guard canRemoveAddedMCPServer(candidate) else {
             return "Wait for the current import to finish, then remove \(candidate.displayName)."
         }
-        let owners = Set(candidate.configurationOwners)
-        let names = localMCPScanner.addedServerCandidates()
-            .filter { $0.configurationOwners.contains(where: owners.contains) }
-            .map(\.displayName)
         do {
-            try addedMCPServerList.remove(names: names)
+            try addedMCPServerList.remove(names: addedRows(of: candidate).map(\.displayName))
         } catch {
             return error.localizedDescription
         }
+        queuedMCPImports.removeAll { $0.server == .candidate(candidateID) }
+        forgetAccess(to: candidate)
         appendLog(level: .info, "Removed \(candidate.displayName) from MacRemote's server list.")
         Task { await rescanAfterAddedServerListChange() }
         return nil
@@ -2720,7 +2803,7 @@ final class AppModel {
     /// candidates it published, or nil when a manual scan started meanwhile
     /// (that scan reads the list too and reconciles).
     @discardableResult
-    private func rescanAfterAddedServerListChange() async -> [LocalMCPServerCandidate]? {
+    func rescanAfterAddedServerListChange() async -> [LocalMCPServerCandidate]? {
         let scanner = localMCPScanner
         let rawCandidates = await scanner.scan(includeRemote: false, probe: false, includeRuntimeSources: false)
         let configuredCandidates = await scanner.configuredCandidatesForReconciliation()
@@ -2739,19 +2822,28 @@ final class AppModel {
             appendLog(level: .warning, "Wait for the current Local MCP import to finish.")
             return
         }
-        guard var candidate = localMCPScanState.candidate(id: candidateID) else {
+        let listed = localMCPScanState.candidate(id: candidateID)
+        if automatic, listed.map({ $0.remoteHost == nil || isToolCheckDue($0) }) != true {
+            // A quiet check that is pointless by now: the server is gone, or
+            // the owner refreshed it or signed out while it waited.
+            startNextQueuedMCPImport()
+            return
+        }
+        guard var candidate = listed else {
             localMCPErrorMessage = "Scan this Mac before importing that MCP server."
-            startNextQueuedFirstPartyRefresh()
+            startNextQueuedMCPImport()
             return
         }
         guard candidate.bridgeable else {
             localMCPErrorMessage = candidate.reason ?? "This MCP server is scan-only."
-            startNextQueuedFirstPartyRefresh()
+            startNextQueuedMCPImport()
             return
         }
 
         localMCPWorkingServerID = candidateID
-        localMCPErrorMessage = nil
+        if !automatic {
+            localMCPErrorMessage = nil
+        }
         let scanner = localMCPScanner
         let firstPartyProvider = FirstPartyMCPProviderCatalog.provider(
             forCandidateSource: candidate.source,
@@ -2763,14 +2855,26 @@ final class AppModel {
             candidate.command.map { Self.firstPartyImportStamp(provider, command: $0) }
         }
 
-        // A first-party Add or Update always lists the installed CLI's tools
-        // again: a listing kept from earlier may predate an upgrade (D86).
-        let probes = automatic || firstPartyProvider != nil || candidate.probe?.tools.isEmpty ?? true
+        // Every import asks the server again, because a listing kept from
+        // earlier may be out of date. Only Import of a plain server on this
+        // Mac takes the listing its page shows.
+        let probes = intent != .add || firstPartyProvider != nil || candidate.remoteHost != nil
+            || candidate.probe?.tools.isEmpty ?? true
 
         Task {
             do {
                 if probes {
+                    if hasLostSignIn(candidate) {
+                        throw MCPUpstreamOAuthError.signInRequired(serverName: candidate.displayName)
+                    }
                     candidate.probe = try await scanner.probe(candidate: candidate)
+                    candidate.probeError = nil
+                    // The owner may have signed out while it answered.
+                    candidate.needsSignIn = hasLostSignIn(candidate)
+                }
+                guard isStillListed(candidate) else {
+                    endImportOfChangedServer(candidate)
+                    return
                 }
                 let refreshableTools = Self.refreshableImportedMCPTools(
                     for: candidate,
@@ -2799,7 +2903,7 @@ final class AppModel {
                     // waited or listed, so nothing changes.
                     localMCPWorkingServerID = nil
                     appendLog(level: .info, "\(candidate.displayName) has no tools here to update, so nothing changed.")
-                    startNextQueuedFirstPartyRefresh()
+                    startNextQueuedMCPImport()
                     return
                 }
                 var preferredIDsByUpstreamToolName = [String: String]()
@@ -2842,7 +2946,7 @@ final class AppModel {
                 let reservedIDs = Set(allTools.map(\.id))
                     .union(DefaultToolPresetCatalog.presets.map(\.toolID))
                     .subtracting(reclaimedIDs)
-                let bridgeTools = try scanner.bridgeTools(
+                var bridgeTools = try scanner.bridgeTools(
                     for: candidate,
                     existingIDs: reservedIDs,
                     preferredIDsByUpstreamToolName: preferredIDsByUpstreamToolName,
@@ -2850,6 +2954,15 @@ final class AppModel {
                     // even when it began as a plain family (`photoctl`).
                     preferredServerName: firstPartyProvider == nil ? adoptedTools.first?.mcpBridgeServerName : nil
                 )
+                // D103: a lost sign-in or a smaller plan shortens a remote
+                // server's list, so only the owner's Refresh takes a tool
+                // missing from it away. The rest stay, reached the way the
+                // server is now.
+                if candidate.remoteHost != nil, intent != .update, let sibling = bridgeTools.first {
+                    bridgeTools += adoptedTools
+                        .filter { !listedNames.contains($0.mcpBridgeToolName ?? "") }
+                        .map { $0.withServer(of: sibling) }
+                }
                 // Only ids an incoming tool takes are replaced.
                 let incomingIDs = Set(bridgeTools.map(\.id))
                 let carriedIDs = Set(carriedOver.values.map(\.id)).intersection(incomingIDs)
@@ -2881,9 +2994,14 @@ final class AppModel {
                     intent: intent
                 )
                 let skills = candidate.probe?.skills ?? []
-                let skillsChanged = recordBridgedSkills(skills, importedTools: bridgeTools, announce: !automatic)
-                localMCPScanState = localMCPScanState.replacingCandidate(candidate)
+                // Skills that could not be read stay as they were saved.
+                let skillsChanged = candidate.probe?.skillsReadFailed != true
+                    && recordBridgedSkills(skills, importedTools: bridgeTools, announce: !automatic)
+                publishChecked(candidate)
                 localMCPWorkingServerID = nil
+                if probes {
+                    recordToolCheck(of: candidate, succeeded: true)
+                }
                 if let firstPartyProvider {
                     firstPartyImportErrors[firstPartyProvider.id] = nil
                     // The stamp says which executable and policy these tools
@@ -2918,18 +3036,29 @@ final class AppModel {
                         "Imported \(counted(bridgeTools.count, "tool")) from \(candidate.displayName). Replaced \(replaced) existing tool\(replaced == 1 ? "" : "s")."
                     )
                 }
-                startNextQueuedFirstPartyRefresh()
+                startNextQueuedMCPImport()
             } catch {
+                guard isStillListed(candidate) else {
+                    endImportOfChangedServer(candidate)
+                    return
+                }
                 localMCPWorkingServerID = nil
-                defer { startNextQueuedFirstPartyRefresh() }
-                if automatic, !LocalMCPScanner.isSignInRequired(error) {
-                    // Nothing changed; the next refresh tries again.
+                defer { startNextQueuedMCPImport() }
+                recordToolCheck(of: candidate, succeeded: false)
+                if automatic || intent == .signIn, !LocalMCPScanner.isSignInRequired(error) {
+                    // Nothing changed; the next refresh tries again. The
+                    // server's page shows what the owner just caused or has
+                    // to fix, not that the server was away for a moment.
+                    if intent == .signIn || (error as? MCPServerAccessError)?.isOwnersToFix == true {
+                        candidate.probeError = error.localizedDescription
+                        publishChecked(candidate)
+                    }
                     appendLog(level: .warning, "Could not update \(candidate.displayName): \(error.localizedDescription)")
                 } else if LocalMCPScanner.isSignInRequired(error) {
                     // Not a broken import: the server wants a sign-in first.
                     // The Tools page turns this into Sign-in Required + Sign In…
                     markMCPServerSignInRequired(candidateID: candidateID, message: error.localizedDescription)
-                    appendLog(level: .warning, "\(candidate.displayName) needs a sign-in before its tools can be imported.")
+                    appendLog(level: .warning, "\(candidate.displayName) needs a sign-in. Sign in from its page in Tools.")
                 } else {
                     localMCPErrorMessage = error.localizedDescription
                     if let firstPartyProvider {
@@ -2941,9 +3070,24 @@ final class AppModel {
         }
     }
 
+    /// Ends an import whose server the owner removed, or gave another sign-in,
+    /// while it was being asked: what it answered is no longer wanted.
+    private func endImportOfChangedServer(_ candidate: LocalMCPServerCandidate) {
+        localMCPWorkingServerID = nil
+        appendLog(level: .info, "\(candidate.displayName) changed in MacRemote's server list while it was being asked, so nothing was imported.")
+        startNextQueuedMCPImport()
+    }
+
+    /// Shows what asking a server found, unless the owner signed in or
+    /// changed its sign-in meanwhile: the copy that was asked is out of date.
+    private func publishChecked(_ candidate: LocalMCPServerCandidate) {
+        guard localMCPScanState.candidate(id: candidate.id)?.headers == candidate.headers else { return }
+        localMCPScanState = localMCPScanState.replacingCandidate(candidate)
+    }
+
     /// Records that a check answered "sign in first" so the server page shows
     /// the Sign In verb instead of a generic failure.
-    private func markMCPServerSignInRequired(candidateID: String, message: String) {
+    func markMCPServerSignInRequired(candidateID: String, message: String) {
         guard var candidate = localMCPScanState.candidate(id: candidateID) else { return }
         candidate.needsSignIn = true
         candidate.probeError = message
@@ -3081,13 +3225,20 @@ final class AppModel {
     /// the page shows a live state (signed in, sign-in required, failed)
     /// without a manual Refresh. HTTP only: no process is launched, and
     /// nothing is imported or shared. Stdio servers keep the explicit Refresh.
+    /// A server already checked is not asked again, except that the imported
+    /// tools of one on another computer are checked once an hour (D103).
     func checkMCPServer(candidateID: String) {
+        guard let candidate = localMCPScanState.candidate(id: candidateID) else { return }
+        if candidate.remoteHost != nil, isImported(candidate) {
+            queueRemoteToolChecks(candidateID: candidateID)
+            return
+        }
         guard localMCPCheckingServerID == nil,
               localMCPWorkingServerID != candidateID,
               mcpSignInServerID != candidateID,
-              let candidate = localMCPScanState.candidate(id: candidateID),
               candidate.transport == .http,
-              candidate.bridgeable else {
+              candidate.bridgeable,
+              candidate.probe == nil, candidate.probeError == nil, !candidate.needsSignIn else {
             return
         }
         localMCPCheckingServerID = candidateID
@@ -3103,7 +3254,7 @@ final class AppModel {
                 checked.needsSignIn = LocalMCPScanner.isSignInRequired(error)
             }
             if localMCPCheckingServerID == candidateID {
-                localMCPScanState = localMCPScanState.replacingCandidate(checked)
+                publishChecked(checked)
                 localMCPCheckingServerID = nil
             }
         }
@@ -3119,18 +3270,30 @@ final class AppModel {
 
     /// Signs in to a server that answered a check with "sign in first": the
     /// browser opens its approval page, the reply lands on this Mac, and the
-    /// candidate is re-checked with MacRemote's own token. A family that was
-    /// already imported refreshes right away so its tools carry the new
-    /// sign-in instead of a dead header.
+    /// candidate is re-checked with MacRemote's own token. An app the owner
+    /// registered with the service is used when one is saved (D103). A family
+    /// that was already imported refreshes right away so its tools carry the
+    /// new sign-in instead of a dead header, and a server on another computer
+    /// is imported if it wasn't yet.
     func signInToMCPServer(candidateID: String) {
         guard mcpSignInServerID == nil else {
             appendLog(level: .warning, "Wait for the current sign-in to finish.")
             return
         }
+        mcpSignInNeedsOwnApp = false
         guard let candidate = localMCPScanState.candidate(id: candidateID),
               candidate.transport == .http,
               let url = candidate.url else {
             mcpSignInErrorMessage = "Scan this Mac before signing in to that MCP server."
+            return
+        }
+        var ownClient: MCPUpstreamOAuthOwnClient?
+        do {
+            if case .ownClient(let client)? = try mcpServerAccessStore.access(for: url) {
+                ownClient = client
+            }
+        } catch {
+            mcpSignInErrorMessage = Self.lockedAccessMessage(serverName: candidate.displayName)
             return
         }
 
@@ -3140,55 +3303,64 @@ final class AppModel {
         let client = upstreamOAuth
         let scanner = localMCPScanner
 
-        Task {
+        mcpSignInTask = Task {
             do {
-                _ = try await client.signIn(serverURL: url, serverName: candidate.displayName)
+                _ = try await client.signIn(serverURL: url, serverName: candidate.displayName, ownClient: ownClient)
                 var signedIn = candidate.signedInWithMacRemote()
-                do {
-                    signedIn.probe = try await scanner.probe(candidate: signedIn)
-                } catch {
-                    signedIn.probeError = error.localizedDescription
-                    signedIn.needsSignIn = LocalMCPScanner.isSignInRequired(error)
+                let imports = signedIn.remoteHost != nil || isImported(signedIn)
+                if !imports {
+                    do {
+                        signedIn.probe = try await scanner.probe(candidate: signedIn)
+                    } catch {
+                        signedIn.probeError = error.localizedDescription
+                        signedIn.needsSignIn = LocalMCPScanner.isSignInRequired(error)
+                    }
+                }
+                guard !Task.isCancelled else {
+                    // Cancelled after the server answered, so nobody wants
+                    // this sign-in any more.
+                    client.signOut(serverURL: url)
+                    return
                 }
                 localMCPScanState = localMCPScanState.replacingCandidate(signedIn)
                 mcpSignInServerID = nil
                 appendLog(level: .info, "Signed in to \(candidate.displayName).")
-                if signedIn.probe != nil, hasImportedTools(for: signedIn) {
-                    importLocalMCPServer(candidateID: candidateID, intent: .update)
+                if imports {
+                    askAfterSignInChange(signedIn)
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 mcpSignInServerID = nil
                 mcpSignInErrorMessage = error.localizedDescription
+                mcpSignInNeedsOwnApp = switch error as? MCPUpstreamOAuthError {
+                case .needsOwnClient, .registrationFailed: true
+                default: false
+                }
                 appendLog(level: .error, "Sign-in to \(candidate.displayName) failed: \(error.localizedDescription)")
             }
         }
     }
 
-    /// Revokes MacRemote's sign-in for this server (when it offers revocation)
-    /// and forgets the token. Imported tools stay; they ask for a sign-in.
+    /// Stops waiting for the browser, so the owner can fix the sign-in
+    /// options or try again without sitting out the wait.
+    func cancelMCPSignIn() {
+        mcpSignInTask?.cancel()
+        mcpSignInTask = nil
+        mcpSignInServerID = nil
+    }
+
+    /// Forgets MacRemote's sign-in for this server and has the server revoke
+    /// it, when it offers that. Imported tools stay; they ask for a sign-in.
     func signOutOfMCPServer(candidateID: String) {
         guard let candidate = localMCPScanState.candidate(id: candidateID),
               let url = candidate.url else {
             return
         }
-        let client = upstreamOAuth
-        Task {
-            await client.signOut(serverURL: url)
-            var copy = candidate
-            copy.needsSignIn = copy.usesUpstreamOAuth
-            localMCPScanState = localMCPScanState.replacingCandidate(copy)
-            appendLog(level: .info, "Signed out of \(candidate.displayName). Its imported tools ask for a sign-in until you sign in again.")
-        }
-    }
-
-    private func hasImportedTools(for candidate: LocalMCPServerCandidate) -> Bool {
-        tools.contains { tool in
-            guard tool.isMCPBridge else { return false }
-            if candidate.matchesPersistedServerIdentity(tool.mcpBridgeServerIdentity) {
-                return true
-            }
-            return tool.mcpBridgeIdentity == candidate.bridgeIdentity
-        }
+        upstreamOAuth.signOut(serverURL: url)
+        var copy = candidate
+        copy.needsSignIn = copy.usesUpstreamOAuth
+        localMCPScanState = localMCPScanState.replacingCandidate(copy)
+        appendLog(level: .info, "Signed out of \(candidate.displayName). Its imported tools ask for a sign-in until you sign in again.")
     }
 
     func setLocalMCPBridgeServerEnabled(bridgeIdentity: String, enabled: Bool) -> String? {
@@ -5699,7 +5871,8 @@ final class AppModel {
     /// it keeps the sharing and permission epoch of the tool it was, and the
     /// old id goes, Always Allow included (D87). A tool new to a family that
     /// was already here starts Not Shared: the owner has not seen it. Only an
-    /// `.add` intent shares the tools of a family that was not here; an
+    /// `.add` intent shares the tools of a family that was not here, and only
+    /// when its server runs on this Mac (D103); an
     /// Update or an `.automatic` import (one the owner did not start) shares
     /// no new tool, and an automatic one leaves the Activity line to its
     /// caller. An import passes the family it matched as `replacing`, so the
@@ -5810,10 +5983,12 @@ final class AppModel {
                     } else {
                         disabledToolIDs.remove(tool.id)
                     }
-                } else if isRefresh || intent != .add {
+                } else if isRefresh || intent != .add || tool.mcpBridgeRemoteHost != nil {
                     // Only the owner's Add of a new family shares what it
                     // brings; a tool new to a family the owner has, or from
                     // an Update or a quiet import, starts Not Shared (D86).
+                    // So does every tool of a server on another computer
+                    // (D103): its effects are out of this Mac's sight.
                     disabledToolIDs.insert(tool.id)
                 }
             }
@@ -6360,6 +6535,8 @@ final class AppModel {
             setConnectedClients(clients)
         case .clientSuppliedIconsChanged(let clientID, let icons):
             clientSuppliedIcons[clientID] = icons
+        case .toolsListed:
+            queueRemoteToolChecks()
         }
     }
 

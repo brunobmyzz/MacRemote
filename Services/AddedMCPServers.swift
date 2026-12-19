@@ -72,6 +72,7 @@ struct AddedMCPServers: Sendable {
         case headerName
         case apiKeyMissing
         case apiKeyHasLineBreak
+        case clientIDMissing
         case duplicateName(String)
         case notListed
         case listIsLink
@@ -109,6 +110,8 @@ struct AddedMCPServers: Sendable {
                 "Enter the API key."
             case .apiKeyHasLineBreak:
                 "The API key and its prefix must each be on one line."
+            case .clientIDMissing:
+                "Enter the client ID."
             case .duplicateName(let name):
                 "MacRemote's server list already has a server named \(name)."
             case .notListed:

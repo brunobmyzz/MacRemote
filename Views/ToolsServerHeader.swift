@@ -127,11 +127,11 @@ struct ImportedServerHeader: View {
                     .help(ServerStatusNotes.signInHelp(serverName: server.name))
             }
 
-            if server.candidate != nil {
-                // Off while any first-party import runs or waits: a
-                // first-party Refresh takes its turn in that queue (D86).
+            if let candidate = server.candidate {
+                // Off only while this server's own import runs or waits:
+                // another one's just goes first in the queue (D103).
                 Button("Refresh", systemImage: "arrow.clockwise", action: refreshAction)
-                    .disabled(appModel.hasPendingFirstPartyImports || status.kind == .signingIn || status.kind == .checking)
+                    .disabled(appModel.hasPendingImport(candidateID: candidate.id) || status.kind == .signingIn || status.kind == .checking)
                     .help("Fetch this server's tools again")
             }
 
@@ -146,7 +146,7 @@ struct ImportedServerHeader: View {
                     }
                     if let removeAction {
                         Button("Remove Server…", role: .destructive, action: removeAction)
-                            .disabled(appModel.localMCPWorkingServerID != nil)
+                            .disabled(!appModel.canRemoveAddedMCPServer(candidate))
                     }
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
@@ -226,14 +226,14 @@ struct CandidateServerHeader: View {
             } else if candidate.bridgeable {
                 Button("Import", systemImage: "tray.and.arrow.down", action: importAction)
                     .buttonStyle(.borderedProminent)
-                    .disabled(appModel.hasPendingFirstPartyImports || status.kind == .signingIn)
+                    .disabled(appModel.hasPendingImport(candidateID: candidate.id) || status.kind == .signingIn)
                     .help("Import this server's tools so apps can use them through MacRemote")
             }
 
             if let removeAction {
                 Menu {
                     Button("Remove Server…", role: .destructive, action: removeAction)
-                        .disabled(appModel.localMCPWorkingServerID != nil)
+                        .disabled(!appModel.canRemoveAddedMCPServer(candidate))
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
                 }

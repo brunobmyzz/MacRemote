@@ -1758,9 +1758,9 @@ struct ToolsView: View {
         }
     }
 
-    /// Opening an HTTP server's page checks it once, so the page reports a
-    /// live state instead of waiting for Refresh. Never repeats for a server
-    /// already checked, and never touches stdio servers.
+    /// Opening an HTTP server's page checks it, so the page reports a live
+    /// state instead of waiting for Refresh. AppModel decides whether a check
+    /// is due.
     private func checkOpenedServerIfNeeded() {
         let candidate: LocalMCPServerCandidate?
         switch effectiveSource {
@@ -1771,14 +1771,9 @@ struct ToolsView: View {
         case .all, .allMCP, .commandLine:
             candidate = nil
         }
-        guard let candidate,
-              candidate.transport == .http,
-              candidate.probe == nil,
-              candidate.probeError == nil,
-              !candidate.needsSignIn else {
-            return
+        if let candidate {
+            appModel.checkMCPServer(candidateID: candidate.id)
         }
-        appModel.checkMCPServer(candidateID: candidate.id)
     }
 
     private func signIn(candidateID: String) {

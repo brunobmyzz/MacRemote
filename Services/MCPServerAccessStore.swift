@@ -126,6 +126,15 @@ enum MCPServerAccessError: LocalizedError, Equatable {
         }
     }
 
+    /// False when trying again later may be enough, so a quiet check's
+    /// failure is no news on the server's page.
+    var isOwnersToFix: Bool {
+        switch self {
+        case .keyMissing, .keyRefused, .accessRequired, .needsMorePermission: true
+        case .keyLocked, .unreachable: false
+        }
+    }
+
     /// A 403 whose challenge says the sign-in lacks a permission (RFC 6750
     /// §3.1), or nil for any other answer. `headers` are the ones the request
     /// was bound to send.

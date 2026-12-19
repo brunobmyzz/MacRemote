@@ -4,20 +4,23 @@ final class ToolSurfaceRuntime: ToolExecuting, @unchecked Sendable {
     private let lock = NSLock()
     private let environment: [String: String]
     private let artifactStore: ArtifactStore
-    private let mcpBridgeClient = MCPHTTPBridgeClient()
+    private let mcpBridgeClient: MCPHTTPBridgeClient
     private let mcpStdioBridgeClient: MCPStdioBridgeClient
     private var tools: [ToolDefinition]
     private var preExecutionCheck: (@Sendable (ToolDefinition) async throws -> Void)?
     private var skills: SkillToolContext?
+    private var signInRequiredHandler: (@Sendable (ToolDefinition) -> Void)?
 
     init(
         tools: [ToolDefinition] = [],
         environment: [String: String],
-        artifactStore: ArtifactStore = ArtifactStore()
+        artifactStore: ArtifactStore = ArtifactStore(),
+        mcpBridgeClient: MCPHTTPBridgeClient = MCPHTTPBridgeClient()
     ) {
         self.tools = tools
         self.environment = environment
         self.artifactStore = artifactStore
+        self.mcpBridgeClient = mcpBridgeClient
         self.mcpStdioBridgeClient = MCPStdioBridgeClient(environment: environment)
     }
 
@@ -34,6 +37,12 @@ final class ToolSurfaceRuntime: ToolExecuting, @unchecked Sendable {
         lock.lock()
         preExecutionCheck = check
         lock.unlock()
+    }
+
+    /// Told about each call whose MCP server answered that the owner has to
+    /// sign in (SPEC D103), so its page can say so.
+    func setSignInRequiredHandler(_ handler: (@Sendable (ToolDefinition) -> Void)?) {
+        lock.withLock { signInRequiredHandler = handler }
     }
 
     /// What the Skills tools read and change (SPEC D90); AppModel installs it.
@@ -115,7 +124,11 @@ final class ToolSurfaceRuntime: ToolExecuting, @unchecked Sendable {
             try await check(tool)
         }
         if tool.backend == .mcpHTTPBridge {
-            return try await mcpBridgeClient.call(tool: tool, parameters: parameters)
+            let outcome = try await mcpBridgeClient.call(tool: tool, parameters: parameters)
+            if outcome.needsSignIn {
+                lock.withLock { signInRequiredHandler }?(tool)
+            }
+            return outcome
         }
         if tool.backend == .mcpStdioBridge {
             return try await mcpStdioBridgeClient.call(tool: tool, parameters: parameters)

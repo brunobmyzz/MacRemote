@@ -43,6 +43,12 @@ struct LocalMCPServerCandidate: Identifiable, Hashable, Sendable {
         headers.contains(where: \.isUpstreamOAuth)
     }
 
+    /// The host of a server on another computer, read from its address. Nil
+    /// for a server on this Mac.
+    var remoteHost: String? {
+        url.flatMap(LocalMCPScanner.remoteHost(of:))
+    }
+
     /// True when the server gets the API key the owner saved in MacRemote.
     var usesSavedAPIKey: Bool {
         headers.contains(where: \.isSavedAPIKey)
@@ -2011,6 +2017,13 @@ struct LocalMCPScanner: Sendable {
         }
         return host == "localhost" || host == "::1" || host == "[::1]"
             || IPv4Address(host)?.rawValue.first == 127
+    }
+
+    /// The host to name for an address on another computer, or nil for one on
+    /// this Mac.
+    static func remoteHost(of url: String) -> String? {
+        guard !isLoopbackMCPURL(url) else { return nil }
+        return URLComponents(string: url)?.host?.lowercased() ?? url
     }
 
     static func isSecretLikeURLSegment(_ segment: String) -> Bool {

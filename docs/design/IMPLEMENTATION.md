@@ -1315,26 +1315,28 @@ asks on every call to a write, because a read-only tool runs unasked
   `importFirstPartyMCPProvider(_:intent:)` (the owner's Add or Update), and
   `refreshImportedFirstPartyMCPProviders()`. Every import carries an
   `MCPImportIntent`: `.add` (Add, or Import on the MCP Servers page),
-  `.update` (Update, Update from Catalog, Refresh, a sign-in refresh), or
-  `.automatic`. `importLocalMCPServer(candidateID:intent:)` sends a
-  first-party candidate to the queue and runs any other server at once; both
-  end in `runLocalMCPImport`, so probe, id reservation, epoch preservation,
-  and replacement are shared with every other server. An `.update` or
-  `.automatic` import whose family (refreshable tools, or legacy process
+  `.update` (Update, Update from Catalog, Refresh), `.signIn` (after a sign-in
+  or a change in Sign-In Options…), or `.automatic`.
+  `importLocalMCPServer(candidateID:intent:)` queues any server; every job
+  ends in `runLocalMCPImport`, so probe, id reservation, epoch preservation,
+  and replacement are shared. An import other than `.add` whose family (refreshable tools, or legacy process
   tools) is gone when its probe returns logs one line and changes nothing. A
   refresh frees an existing id only for the listed upstream name that held it
   (or a carried-over legacy tool); every other id stays reserved, so a new
   name that maps to a retired id gets a fresh one. A first-party import always
-  probes, and saves its stamp only for a probe it ran. First-party imports
-  take turns in one queue (`queuedFirstPartyImports`, one job per provider; a
-  merge keeps the stronger intent, `.automatic` < `.update` < `.add`);
-  `startNextQueuedFirstPartyRefresh` waits while a scan or another import
+  probes, and saves its stamp only for a probe it ran. All imports take turns
+  in one queue (`queuedMCPImports`, one job per server; a merge keeps the
+  stronger intent, `.automatic` < `.signIn` < `.update` < `.add`, and what the
+  owner asked for goes before the automatic jobs);
+  `startNextQueuedMCPImport` waits while a scan or another import
   runs, and the scan and every import resume it, so a queued import is never
   dropped. Each job takes `localMCPScanner.firstPartyCandidate(for:)` when it
   starts and uses it in place of the scan's candidate when the executable
   differs, so an Update after a move probes the new path.
-  `hasPendingFirstPartyImports` disables `FirstPartyProviderRow`, the Federico
-  **Update from Catalog**, and the MCP Servers page's Import and Refresh;
+  `hasPendingFirstPartyImports` (any import runs or waits) disables
+  `FirstPartyProviderRow` and the Federico **Update from Catalog**;
+  `hasPendingImport(candidateID:)` disables a server page's own Import and
+  Refresh;
   `firstPartyImportErrors` holds the last failed owner Add or Update per
   provider, which the row shows.
 - Keeping current (D86): after each quiet refresh,
@@ -1355,7 +1357,7 @@ asks on every call to a write, because a read-only tool runs unasked
   unchanged, or that comes within five seconds of the last rescan, still calls
   it with the current candidates, so a failed import is retried without a
   rescan. A refresh that finds a manual scan running, at its start or after
-  its awaits, sets `firstPartyCheckAfterScan`, and the scan makes the call
+  its awaits, sets `quietChecksAfterScan`, and the scan makes the call
   when it ends. An automatic import always probes, saves the stamp only on
   success, and writes at most one Activity line (`familyChangeSummary`, which
   counts fingerprint, name, and summary changes, plus a skill change reported
@@ -1567,9 +1569,10 @@ itself, the way Codex and Claude Code do.
   compares names case-insensitively for the same reason.
 - AppModel: `mcpSignInServerID`, `mcpSignInErrorMessage`,
   `isMCPServerSignedIn(serverURL:)`, `signInToMCPServer(candidateID:)` (sign in,
-  re-check, refresh an already-imported family), `signOutOfMCPServer(candidateID:)`,
-  `checkMCPServer(candidateID:)` (the read-only HTTP check a server page runs
-  on open; `localMCPCheckingServerID` while it runs). An import that gets
+  re-check, refresh an already-imported family), `cancelMCPSignIn()`,
+  `signOutOfMCPServer(candidateID:)` (forgets the sign-in at once, then has the
+  server revoke it), `checkMCPServer(candidateID:)` (the read-only HTTP check a
+  server page runs on open; `localMCPCheckingServerID` while it runs). An import that gets
   "sign in first" marks the candidate `needsSignIn` instead of reporting an
   import failure.
 - Tests: `Tests/MacRemoteTests/MCPUpstreamOAuthTests.swift` (real loopback
@@ -1607,10 +1610,54 @@ Decision D103. The services and models:
 - Tests: `RemoteMCPServersTests.swift`, `MCPSignInRefresherTests.swift`,
   `AddedMCPServersTests.swift`, and `MCPUpstreamOAuthTests.swift`.
 
+AppModel (`Stores/AppModel+RemoteMCP.swift`, with the import itself in
+`runLocalMCPImport`):
+
+- Ways in: `MCPServerSignInOptions` (Models) is what the Sign-in part of Add MCP
+  Server… and Sign-In Options… bind to. It never holds a saved secret, only
+  whether there is one; a key or secret left empty keeps the saved one (a
+  secret only for the same client ID). `addMCPServer(name:server:signIn:)`
+  lists the row, then saves the secret, and takes the row back if the Keychain
+  refuses. `changeMCPServerSignInOptions(candidateID:to:)` saves the new way,
+  signs out the old one, rescans, and asks the server again
+  (`askAfterSignInChange`, also used after a sign-in: a remote server that was
+  never imported is imported then).
+- Own addresses: `macRemoteAddresses` (local, public link, Your Domain,
+  tailnet) is what the address check refuses.
+- Late answers: an import of a remote server commits only while
+  `isStillListed` finds its row, with the same address and key header, in the
+  list on disk. So Remove Server… works during an import of a remote server
+  (`canRemoveAddedMCPServer`). It also deletes the key or own app and the
+  sign-in (`forgetAccess`), unless another app lists the same address.
+- Quiet tool checks: `queueRemoteToolChecks` queues an `.automatic` import for
+  each remote server `isToolCheckDue` names: imported, not waiting for a
+  sign-in, last answer over an hour old (`MacRemote.mcp.toolCheckDates`, keyed
+  by a hash of the address), last failure over ten minutes old (in memory). It
+  runs after each quiet refresh, on every activation, from `checkMCPServer`
+  when the page opens, and on `LocalMCPServerEvent.toolsListed`, which the
+  server sends before it answers `tools/list` and never waits for.
+- Only `.update` (Refresh) removes a tool a remote server stopped listing. Any
+  other import keeps it, rebound with `ToolDefinition.withServer(of:)` to the
+  address and sign-in the rest of the family uses. Every new tool of a remote
+  server starts Not Shared, also on `.add` (`replaceLocalMCPBridgeTools`).
+- A lost sign-in (`hasLostSignIn`): tools that were imported with a sign-in
+  that is gone. The server is not asked then, not even by Refresh, because it
+  may list fewer tools without one.
+- `noteSignInRequired(by:)` marks a server Sign-in Required when a tool call
+  ended with `needsSignIn` (through `ToolSurfaceRuntime` and the inspector's
+  Test panel).
+- Keep Sign-Ins Fresh: `keepSignInsFresh` (`MacRemote.mcp.keepSignInsFresh`, on
+  by default). `startKeepingSignInsFresh()` runs the refresher from
+  `applicationDidFinishLaunching`.
+- For the page: `signInState(of:)`, `lastToolCheck(of:)`,
+  `LocalMCPServerCandidate.remoteHost`, `mcpSignInNeedsOwnApp`.
+- Tests: `RemoteMCPAppModelTests.swift`.
+
 ## Automatic discovery (added 2026-07-04)
 
 Spec: DESIGN-SPEC LM-19…LM-22, decisions D21 and D54. No auto-import or auto-share, and
-no subprocess/network on the automatic path. The same config-only pass also
+no subprocess/network on the automatic path, except the quiet imports of
+servers the owner already imported (D86, D103). The same config-only pass also
 removes previously imported families whose readable source no longer defines
 their server; configured-but-offline servers are preserved.
 
@@ -1669,7 +1716,7 @@ address on this Mac without editing another app's config.
   with quotes and backslashes and never expands `~` or `$NAME`,
   `environment(from:)` reads `NAME=value` lines, and `address(from:)` accepts
   https anywhere and http only on this Mac.
-- AppModel: `addedMCPServerList`, `addMCPServer(name:server:)` (refused during
+- AppModel: `addedMCPServerList`, `addMCPServer(name:server:signIn:)` (refused during
   a scan or when the command is not found; writes, rescans config only, then
   imports with intent `.add`), `removeAddedMCPServer(candidateID:)` (removes the
   rows behind that candidate, rescans, reconciles), and

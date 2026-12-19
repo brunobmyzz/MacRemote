@@ -937,8 +937,7 @@ struct ToolDefinition: Identifiable, Codable, Hashable, Sendable {
     /// Mac, read from the address MacRemote uses, never from what the server
     /// says about itself. Nil for every tool that runs on this Mac.
     var mcpBridgeRemoteHost: String? {
-        guard let url = mcpBridge?.serverURL, !LocalMCPScanner.isLoopbackMCPURL(url) else { return nil }
-        return URLComponents(string: url)?.host?.lowercased() ?? url
+        mcpBridge.flatMap { LocalMCPScanner.remoteHost(of: $0.serverURL) }
     }
 
     var mcpBridgeServerName: String? {
@@ -1151,10 +1150,32 @@ struct ToolDefinition: Identifiable, Codable, Hashable, Sendable {
         copy(permissionEpoch: permissionEpoch, capability: capability, provenance: provenance)
     }
 
+    /// The same tool, called the way `sibling`, a tool of the same HTTP MCP
+    /// server, is: at its address and with its sign-in.
+    func withServer(of sibling: ToolDefinition) -> ToolDefinition {
+        guard let mcpBridge, let current = sibling.mcpBridge else { return self }
+        return copy(permissionEpoch: permissionEpoch, capability: capability, mcpBridge: MCPBridgeConfiguration(
+            serverIdentity: current.serverIdentity,
+            discoverySource: current.discoverySource,
+            discoverySourcePath: current.discoverySourcePath,
+            discoveryOwners: current.discoveryOwners,
+            serverName: current.serverName,
+            serverURL: current.serverURL,
+            toolName: mcpBridge.toolName,
+            toolTitle: mcpBridge.toolTitle,
+            toolDescription: mcpBridge.toolDescription,
+            inputSchema: mcpBridge.inputSchema,
+            annotations: mcpBridge.annotations,
+            protocolVersion: mcpBridge.protocolVersion,
+            headers: current.headers
+        ))
+    }
+
     private func copy(
         permissionEpoch: String,
         capability: ToolCapability,
-        provenance: ToolProvenance?? = nil
+        provenance: ToolProvenance?? = nil,
+        mcpBridge: MCPBridgeConfiguration? = nil
     ) -> ToolDefinition {
         ToolDefinition(
             id: id,
@@ -1172,7 +1193,7 @@ struct ToolDefinition: Identifiable, Codable, Hashable, Sendable {
             category: category,
             permissionRequirements: permissionRequirements,
             backend: backend,
-            mcpBridge: mcpBridge,
+            mcpBridge: mcpBridge ?? self.mcpBridge,
             mcpStdioBridge: mcpStdioBridge,
             nativeToolID: nativeToolID,
             approvalPolicy: approvalPolicy,

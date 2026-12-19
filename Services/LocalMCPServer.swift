@@ -151,6 +151,9 @@ enum LocalMCPServerEvent: Sendable {
     /// An app supplied its own icons in an MCP handshake. Presentation only —
     /// see `Models/ClientSuppliedIcon.swift`.
     case clientSuppliedIconsChanged(clientID: String, icons: ClientSuppliedIconSet)
+    /// An app asked for the tool list. The reply never waits for what the
+    /// model does with this (SPEC D103).
+    case toolsListed
 }
 
 final class LocalMCPServer: @unchecked Sendable {
@@ -1609,6 +1612,7 @@ final class LocalMCPServer: @unchecked Sendable {
         case "resources/templates/list":
             return jsonRPCResult(id: id, result: ["resourceTemplates": []])
         case "tools/list":
+            eventHandler?(.toolsListed)
             return toolsList(id: id, message: message)
         case "skills/list" where context?.isModern == true, "skills/get" where context?.isModern == true:
             return skillsReply(id: id, method: method, message: message)

@@ -93,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         appModel.applyActivationPolicy(activating: false)
         appModel.startAutomaticDiscovery()
+        appModel.startKeepingSignInsFresh()
     }
 
     /// SwiftUI puts the app back in the Dock when it is opened again from

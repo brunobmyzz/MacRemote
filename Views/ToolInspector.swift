@@ -123,6 +123,9 @@ extension AppModel {
         )
         do {
             let outcome = try await executor.execute(toolID: toolID, parameters: parameters)
+            if outcome.needsSignIn, let tool = tool(id: toolID) {
+                noteSignInRequired(by: tool)
+            }
             if outcome.succeeded {
                 appendLog(level: .info, "\(outcome.toolName) completed in \(outcome.duration.formattedDuration) with \(outcome.outputByteCount) bytes.")
             } else {
