@@ -998,7 +998,7 @@ A tool list can span several pages. MacRemote follows them over HTTP and stdio,
 up to 50 pages, 2,000 tools, and 32 MiB in all. A page that fails or repeats
 fails the whole listing, because half a list would look like removed tools
 (`MCPUpstreamToolCollector`). One HTTP response may hold 32 MiB, and an event
-stream is read only up to the answer to the request. JSON nested more than 128
+stream is read only up to the answer to the request. JSON nested more than 96
 levels deep is refused, here and in requests from connected apps
 (`JSONSerialization.checkedObject`): the system's parser follows nesting by
 recursion and would overflow the stack, which ends the app.
@@ -1040,11 +1040,14 @@ can't have MacRemote carry a sign-in or a tool's arguments to another host.
 Never use `URLSession.shared`: it writes requests, `Authorization` header
 included, to a cache file that other programs on the Mac can read. MacRemote
 1.6 and earlier did that; at launch, `clearSharedCache` deletes the file they
-left. A reply that repeats a credential from the request's own headers or
-address has it replaced with `[hidden]` before anything reads it, so an
-upstream error can't pass MacRemote's sign-in on to the calling app. Only
-exact copies are found. A server that encodes the
-credential first gets past this, and it has the credential anyway.
+left.
+A reply that repeats a credential from the request's headers has it replaced
+with `[hidden]` before anything reads it, so an upstream error can't pass
+MacRemote's sign-in on to the calling app. A part of the address that looks
+like a key is replaced only in a refusal (a failed status, a JSON-RPC error, or
+a tool's own error): a project's name or ID looks the same, and a good reply
+needs it. Only exact copies are found. A server that encodes the credential
+first gets past this, and it has the credential anyway.
 
 ### Upstream sign-in (OAuth) for imported HTTP servers
 
