@@ -34,13 +34,18 @@ struct AddMCPServerSheet: View {
     }
 
     @State private var name = ""
-    @State private var kind: Kind = .command
+    @State private var kind: Kind
     @State private var commandLine = ""
     @State private var environmentText = ""
     @State private var address = ""
     @State private var signIn = MCPServerSignInOptions()
     @State private var existingNames: [String] = []
     @State private var error: String?
+
+    /// `startsWithAddress` is for the Remote page, whose servers all have one.
+    init(startsWithAddress: Bool = false) {
+        _kind = State(initialValue: startsWithAddress ? .address : .command)
+    }
 
     var body: some View {
         let reading = self.reading

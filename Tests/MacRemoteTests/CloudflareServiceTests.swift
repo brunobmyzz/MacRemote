@@ -1200,6 +1200,8 @@ private struct WranglerFixtureRunner: ProcessRunning {
         #expect(arguments == ["auth", "token", "--json"])
         #expect(standardInput == nil)
         #expect(environment["WRANGLER_WRITE_LOGS"] == "false")
+        // Wrangler's own folder comes first: nvm keeps Node only there.
+        #expect(environment["PATH"]?.hasPrefix(URL(fileURLWithPath: executablePath).deletingLastPathComponent().path + ":") == true)
         return CommandRunResult(executablePath: executablePath, arguments: arguments, exitCode: exitCode,
             stdout: #"{"type":"oauth","token":"fixture-secret"}"#, stderr: "fixture-secret",
             duration: 0, timedOut: false, truncatedStdout: false, truncatedStderr: false)

@@ -75,6 +75,9 @@ struct FirstPartyCatalogFollowsInstallTests {
         #expect(photos["photoctl_export"]?.approvalPolicy == .standard)
         #expect(photos["photoctl_run"]?.asksBeforeRunning == true)
         #expect(photos["photoctl_run"]?.approvalPolicy == .everyCall)
+        // A download from iCloud outlasts the bridge's 60 seconds (D106).
+        #expect(photos["photoctl_export"]?.timeoutSeconds == 3_600)
+        #expect(photos["photoctl_run"]?.timeoutSeconds == 3_600)
 
         let music = FirstPartyMCPProviderCatalog.musicCTL
         let tracks = Dictionary(uniqueKeysWithValues: FirstPartyMCPProviderCatalog.applyPolicy(music, to: [

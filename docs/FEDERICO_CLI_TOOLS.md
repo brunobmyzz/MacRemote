@@ -6,7 +6,7 @@ through two mechanisms:
 
 | Surface | Providers | How the tools are defined | Count |
 |---|---|---|---|
-| **MCP server bridge** | RemCTL, NotesCTL, MailCTL, PhotoCTL, MusicCTL | The CLI ships its own MCP server. MacRemote launches it and bridges every tool it publishes. | whatever the installed CLI publishes (in November 2026: RemCTL 21 tools, NotesCTL 35, MailCTL 40, PhotoCTL 17, MusicCTL 34) |
+| **MCP server bridge** | RemCTL, NotesCTL, MailCTL, PhotoCTL, MusicCTL | The CLI ships its own MCP server. MacRemote launches it and bridges every tool it publishes. | whatever the installed CLI publishes (in December 2026: RemCTL 21 tools, NotesCTL 36, MailCTL 40, PhotoCTL 18, MusicCTL 34) |
 | **Process catalog** | Apple Frames | MacRemote defines typed Fixed Commands and one Flexible Command and runs the executable directly. | 6 tools: 5 Fixed Commands plus 1 Flexible Command |
 
 Every provider is optional. MacRemote offers a provider only when its
@@ -258,13 +258,13 @@ run, with the heavier consent step before a grant) to:
 
 Any other tool a first-party server marks destructive asks on every call too,
 for all five providers, so a destructive tool a new CLI version adds is
-guarded the day it appears. On the versions installed on 2026-11-25 (read from
-each CLI's tool catalog, not by launching it) that adds one tool, NotesCTL's
-`notesctl_apply_batch`; RemCTL and MusicCTL mark destructive only tools listed
-above, and MailCTL and PhotoCTL mark none.
+guarded the day it appears. In the versions each server listed on 2026-12-19
+(RemCTL 2.10.0, NotesCTL 1.0.0, MailCTL 1.0.0, PhotoCTL 1.0.0) that adds two
+tools, `notesctl_apply_batch` and `mailctl_template_save`; RemCTL and MusicCTL
+mark destructive only tools listed above, and PhotoCTL marks none.
 
-MailCTL's other writes (flag, mark read, the three draft tools, template save,
-mailbox create) ask first. No MailCTL tool sends mail: a draft waits in Drafts.
+MailCTL's other writes (flag, mark read, the three draft tools, mailbox create)
+ask first. No MailCTL tool sends mail: a draft waits in Drafts.
 PhotoCTL reads only, except `photoctl_export`, which copies files into a folder
 and asks first. PhotoCTL marks `photoctl_run` read-only because its server
 refuses library writes; MacRemote still makes it ask every time, since a
@@ -272,10 +272,22 @@ Flexible Command passes any arguments through, and serves it as a write. The
 MusicCTL playback, volume, route, playlist, library, favorite, and rating
 writes ask first.
 
-`musicctl_new_releases` scans the whole cloud library, so it keeps the
-3,600-second timeout it had as a process tool. Every other bridged tool has a
-60-second timeout. In an app that supports MCP Tasks a long call becomes a task
-after 20 seconds (DESIGN-SPEC D81).
+A bridged tool has 60 seconds, unless its CLI allows the call longer. Those get
+a little more than the CLI's own limit, so MacRemote never gives up on a change
+the CLI is still making (DESIGN-SPEC D106):
+
+| Tools | Seconds |
+|---|---|
+| `remctl_set_completion`, `remctl_delete_reminder` | 320 |
+| `remctl_run` | 620 |
+| `notesctl_transcribe_audio`, `notesctl_apply_batch`, `notesctl_run` | 940 |
+| `mailctl_search`, `mailctl_run`, and every MailCTL write except `mailctl_template_save` | 200 |
+| `photoctl_search`, `photoctl_preview` | 200 |
+| `photoctl_export`, `photoctl_match`, `photoctl_duplicates`, `photoctl_run` | 3,600 |
+| `musicctl_new_releases` (scans the whole cloud library) | 3,600 |
+
+In an app that supports MCP Tasks a long call becomes a task after 20 seconds
+(DESIGN-SPEC D81).
 
 The mark is a default, not a lock. Federico can turn Always Allow on for any of
 them, and turning it off restores per-call asking.
@@ -296,8 +308,9 @@ the profile:
 - NotesCTL tools use `noteRows` with the yellow accent and
   `rootPath: "result"` by default. Search and recent rows offer View Note,
   which calls `notesctl_show`. Diagnostics, accounts, folders, tags, links,
-  attachments, tables, folder and pin changes, checklists, tag writes, and
-  `notesctl_run` use `semanticResult` instead.
+  attachments (attaching and transcribing too), tables, folder and pin changes,
+  checklists, tag writes, batches, and `notesctl_run` use `semanticResult`
+  instead.
 - MailCTL tools use `semanticResult` with the Mail blue accent
   (`light-dark(#0064d1, #0a84ff)`) and no row actions: the widget has no
   mail-row shape. `doctor`, `capabilities`, `accounts`, `mailboxes`, and `run`

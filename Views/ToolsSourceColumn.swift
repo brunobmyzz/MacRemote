@@ -1,8 +1,45 @@
 import SwiftUI
 
+/// Where an MCP server runs (D104): this Mac, or another computer that
+/// MacRemote reaches by its address.
+enum MCPServerLocation: String, CaseIterable, Identifiable {
+    case remote
+    case thisMac
+
+    var id: String { rawValue }
+
+    /// The location of a server at `url`, or of a command when there is none.
+    init(serverURL url: String?) {
+        self = url.flatMap(LocalMCPScanner.remoteHost(of:)) == nil ? .thisMac : .remote
+    }
+
+    /// The group's name in the column, under the MCP Servers heading.
+    var title: String {
+        switch self {
+        case .remote: "Remote"
+        case .thisMac: "On This Mac"
+        }
+    }
+
+    var pageTitle: String {
+        switch self {
+        case .remote: "Remote MCP Servers"
+        case .thisMac: "MCP Servers on This Mac"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .remote: "globe"
+        case .thisMac: "desktopcomputer"
+        }
+    }
+}
+
 /// What the Tools page is showing: everything, one command-line group, every
-/// MCP server, one imported server, or one server found on this Mac that is
-/// not imported yet. Persisted by raw value so the page reopens where it was.
+/// MCP server, the remote or the local ones, one imported server, or one
+/// server found on this Mac that is not imported yet. Persisted by raw value
+/// so the page reopens where it was.
 enum ToolsSource: Hashable, RawRepresentable {
     enum CommandLineGroup: String, CaseIterable, Identifiable {
         case builtIn
@@ -37,6 +74,7 @@ enum ToolsSource: Hashable, RawRepresentable {
     case all
     case commandLine(CommandLineGroup)
     case allMCP
+    case mcpLocation(MCPServerLocation)
     case server(String)
     case candidate(String)
 
@@ -45,6 +83,7 @@ enum ToolsSource: Hashable, RawRepresentable {
         case .all: "all"
         case .commandLine(let group): "cli.\(group.rawValue)"
         case .allMCP: "mcp.all"
+        case .mcpLocation(let location): "mcp.\(location.rawValue)"
         case .server(let identity): "server.\(identity)"
         case .candidate(let id): "candidate.\(id)"
         }
@@ -55,6 +94,8 @@ enum ToolsSource: Hashable, RawRepresentable {
             self = .all
         } else if rawValue == "mcp.all" {
             self = .allMCP
+        } else if rawValue.hasPrefix("mcp."), let location = MCPServerLocation(rawValue: String(rawValue.dropFirst(4))) {
+            self = .mcpLocation(location)
         } else if rawValue.hasPrefix("cli."), let group = CommandLineGroup(rawValue: String(rawValue.dropFirst(4))) {
             self = .commandLine(group)
         } else if rawValue.hasPrefix("server.") {
@@ -63,13 +104,6 @@ enum ToolsSource: Hashable, RawRepresentable {
             self = .candidate(String(rawValue.dropFirst(10)))
         } else {
             return nil
-        }
-    }
-
-    var isMCP: Bool {
-        switch self {
-        case .allMCP, .server, .candidate: true
-        case .all, .commandLine: false
         }
     }
 }
@@ -93,17 +127,57 @@ struct ToolsSourceRow: Identifiable {
     var id: String { source.rawValue }
 }
 
+/// One server's row and where the server runs.
+struct ToolsServerRow: Identifiable {
+    let location: MCPServerLocation
+    let row: ToolsSourceRow
+
+    var id: String { row.id }
+}
+
+/// The servers of one location: a row that opens all of them as one page,
+/// and their own rows folded under it (D104).
+struct ToolsServerGroup: Identifiable {
+    let location: MCPServerLocation
+    let count: Int
+    let rows: [ToolsSourceRow]
+
+    var id: String { location.rawValue }
+
+    /// Remote servers first: their list is the short one, so both group rows
+    /// stay in view. Nil unless there are servers in both places, because a
+    /// single group would only repeat All MCP Servers.
+    static func groups(_ servers: [ToolsServerRow]) -> [ToolsServerGroup]? {
+        let groups = MCPServerLocation.allCases.compactMap { location -> ToolsServerGroup? in
+            let rows = servers.filter { $0.location == location }.map(\.row)
+            guard !rows.isEmpty else { return nil }
+            let count = rows.reduce(0) { total, row in
+                if case .count(let count) = row.trailing { total + count } else { total }
+            }
+            return ToolsServerGroup(location: location, count: count, rows: rows)
+        }
+        return groups.count > 1 ? groups : nil
+    }
+
+    func contains(_ source: ToolsSource) -> Bool {
+        rows.contains { $0.source == source }
+    }
+}
+
 /// The left column of the Tools page: command-line groups above, MCP servers
 /// below, each one click away. Rendered as a source list, never as glass.
 struct ToolsSourceColumn: View {
     let allCount: Int
     let commandLineRows: [ToolsSourceRow]
     let mcpCount: Int
-    let serverRows: [ToolsSourceRow]
-    let candidateRows: [ToolsSourceRow]
+    /// Imported servers first, then the ones found but not imported.
+    let serverRows: [ToolsServerRow]
     let isScanning: Bool
     @Binding var selection: ToolsSource
     let scanAction: () -> Void
+
+    @AppStorage("MacRemote.tools.showsRemoteServers") private var showsRemoteServers = true
+    @AppStorage("MacRemote.tools.showsServersOnThisMac") private var showsServersOnThisMac = true
 
     var body: some View {
         List(selection: binding) {
@@ -127,9 +201,18 @@ struct ToolsSourceColumn: View {
                     tint: .secondary,
                     trailing: .count(mcpCount)
                 ))
-                ForEach(serverRows, content: row)
-                ForEach(candidateRows, content: row)
-                if serverRows.isEmpty, candidateRows.isEmpty {
+                if let groups = ToolsServerGroup.groups(serverRows) {
+                    ForEach(groups) { group in
+                        DisclosureGroup(isExpanded: isExpanded(group.location)) {
+                            ForEach(group.rows, content: row)
+                        } label: {
+                            row(groupRow(group))
+                        }
+                    }
+                } else {
+                    ForEach(serverRows) { row($0.row) }
+                }
+                if serverRows.isEmpty {
                     Button {
                         scanAction()
                     } label: {
@@ -151,6 +234,35 @@ struct ToolsSourceColumn: View {
         }
         .listStyle(.sidebar)
         .accessibilityLabel("Tool sources")
+        .onChange(of: selection, initial: true) { _, newValue in
+            // A page opened from elsewhere, such as a server just added,
+            // shows its row even in a folded group.
+            if let group = ToolsServerGroup.groups(serverRows)?.first(where: { $0.contains(newValue) }) {
+                isExpanded(group.location).wrappedValue = true
+            }
+        }
+    }
+
+    private func isExpanded(_ location: MCPServerLocation) -> Binding<Bool> {
+        switch location {
+        case .remote: $showsRemoteServers
+        case .thisMac: $showsServersOnThisMac
+        }
+    }
+
+    /// A folded group shows the first glyph of the rows it hides, so a server
+    /// that needs something is never out of sight.
+    private func groupRow(_ group: ToolsServerGroup) -> ToolsSourceRow {
+        ToolsSourceRow(
+            source: .mcpLocation(group.location),
+            title: group.location.title,
+            systemImage: group.location.systemImage,
+            tint: .secondary,
+            trailing: .count(group.count),
+            attention: isExpanded(group.location).wrappedValue
+                ? nil
+                : group.rows.compactMap(\.attention).first { $0.columnGlyph != nil }
+        )
     }
 
     private var binding: Binding<ToolsSource?> {

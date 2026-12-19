@@ -9,6 +9,12 @@ struct ServerHeaderModel {
     let candidate: LocalMCPServerCandidate?
     let serverURL: String?
     let usesUpstreamOAuth: Bool
+
+    var location: MCPServerLocation { MCPServerLocation(serverURL: serverURL) }
+}
+
+extension LocalMCPServerCandidate {
+    var location: MCPServerLocation { MCPServerLocation(serverURL: url) }
 }
 
 /// The header of every Tools page: an icon, the source's name, one count

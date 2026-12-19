@@ -387,7 +387,7 @@ struct ToolsView: View {
                 ToolTestSheet(tool: tool)
             }
             .sheet(isPresented: $isAddingMCPServer) {
-                AddMCPServerSheet()
+                AddMCPServerSheet(startsWithAddress: effectiveSource == .mcpLocation(.remote))
             }
             .sheet(item: $signInOptionsRequest) { request in
                 MCPServerSignInOptionsSheet(request: request) {
@@ -488,12 +488,20 @@ struct ToolsView: View {
         switch source {
         case .all, .allMCP, .commandLine:
             return source
+        case .mcpLocation:
+            // The groups exist only while there are servers in both places.
+            return hasServers(.remote) && hasServers(.thisMac) ? source : .allMCP
         case .server(let identity):
             let imported = appModel.tools.contains { $0.isMCPBridge && ToolFamily.bridgeIdentity(of: $0) == identity }
             return imported ? source : .all
         case .candidate(let id):
             return unimportedCandidates.contains { $0.id == id } ? source : .all
         }
+    }
+
+    private func hasServers(_ location: MCPServerLocation) -> Bool {
+        bridgeTools.contains { MCPServerLocation(serverURL: $0.mcpBridge?.serverURL) == location }
+            || unimportedCandidates.contains { $0.location == location }
     }
 
     private var pageState: ToolsPageState {
@@ -550,8 +558,7 @@ struct ToolsView: View {
             allCount: countForColumn(toolsInSelection(.all, families: page.families)),
             commandLineRows: commandLineRows,
             mcpCount: countForColumn(toolsInSelection(.allMCP, families: page.families)),
-            serverRows: serverRows(page.families),
-            candidateRows: candidateRows,
+            serverRows: serverRows(page.families) + candidateRows,
             isScanning: appModel.localMCPScanState.isScanning,
             selection: sourceBinding,
             scanAction: { appModel.scanLocalMCPServers() }
@@ -650,6 +657,30 @@ struct ToolsView: View {
                 EmptyView()
             }
 
+        case .mcpLocation(let location):
+            let servers = page.families.count { $0.header.location == location }
+            let shared = page.tools.count { appModel.isToolExposed($0) }
+            ToolsPageHeader(
+                systemImage: location.systemImage,
+                tint: .teal,
+                title: location.pageTitle,
+                subtitle: servers == 0
+                    ? "None imported yet"
+                    : "\(counted(servers, "server")) · \(shared) of \(page.tools.count) shared"
+            ) {
+                EmptyView()
+            } detail: {
+                Text(Self.locationDetail(location))
+                    .font(TypeRamp.rowDetail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
+                Button("Add MCP Server…", systemImage: "plus") { isAddingMCPServer = true }
+                    .help(location == .remote ? "Add a server by its address" : "Add a server by its address, or by the command that starts it on this Mac")
+            } notes: {
+                EmptyView()
+            }
+
         case .server(let identity):
             if let family = page.families.first(where: { $0.id == identity }) {
                 ImportedServerHeader(
@@ -695,6 +726,13 @@ struct ToolsView: View {
                     removeAction: removeAction(for: candidate, serverName: candidate.displayName, toolCount: 0)
                 )
             }
+        }
+    }
+
+    private static func locationDetail(_ location: MCPServerLocation) -> String {
+        switch location {
+        case .remote: "These servers run on other computers. Your Mac connects to them for the apps you allow."
+        case .thisMac: "These servers run on this Mac."
         }
     }
 
@@ -799,29 +837,29 @@ struct ToolsView: View {
         }
     }
 
-    private func serverRows(_ families: [ServerFamily]) -> [ToolsSourceRow] {
+    private func serverRows(_ families: [ServerFamily]) -> [ToolsServerRow] {
         families.map { family in
-            ToolsSourceRow(
+            ToolsServerRow(location: family.header.location, row: ToolsSourceRow(
                 source: .server(family.id),
                 title: family.header.name,
                 systemImage: "point.3.connected.trianglepath.dotted",
                 tint: .teal,
                 trailing: .count(countForColumn(family.tools)),
                 attention: status(for: family.header).kind
-            )
+            ))
         }
     }
 
-    private var candidateRows: [ToolsSourceRow] {
+    private var candidateRows: [ToolsServerRow] {
         unimportedCandidates.map { candidate in
-            ToolsSourceRow(
+            ToolsServerRow(location: candidate.location, row: ToolsSourceRow(
                 source: .candidate(candidate.id),
                 title: candidate.displayName,
                 systemImage: candidate.bridgeable ? "tray.and.arrow.down" : "eye",
                 tint: .secondary,
                 trailing: candidate.isNewSinceLastScan ? .new : .none,
                 attention: status(for: candidate).kind
-            )
+            ))
         }
     }
 
@@ -886,6 +924,10 @@ struct ToolsView: View {
 
             if case .allMCP = page.source {
                 scanStatusSection
+            }
+
+            if case .mcpLocation(let location) = page.source {
+                notImportedNote(unimportedCandidates.count { $0.location == location })
             }
         }
         // Rows the list has not drawn yet are estimated at this height; it
@@ -1133,6 +1175,7 @@ struct ToolsView: View {
         case .all: appModel.allTools
         case .commandLine(let group): commandLineTools(in: group)
         case .allMCP: bridgeTools
+        case .mcpLocation(let location): families.filter { $0.header.location == location }.flatMap(\.tools)
         case .server(let identity): families.first { $0.id == identity }?.tools ?? []
         case .candidate: []
         }
@@ -1158,6 +1201,8 @@ struct ToolsView: View {
             }
         case .allMCP:
             return serverSections(visible, families: page.families)
+        case .mcpLocation(let location):
+            return serverSections(visible, families: page.families.filter { $0.header.location == location })
         case .server(let identity):
             if groupBy == .capability {
                 return capabilitySections(visible)
@@ -1501,13 +1546,7 @@ struct ToolsView: View {
                 .selectionDisabled()
             }
 
-            if !unimportedCandidates.isEmpty {
-                Text("\(counted(unimportedCandidates.count, "server")) not imported yet.")
-                    .font(TypeRamp.truthNote)
-                    .foregroundStyle(.secondary)
-                    .countText()
-                    .selectionDisabled()
-            }
+            notImportedNote(unimportedCandidates.count)
 
             if case .stale(let lastScan, _) = appModel.localMCPFreshness {
                 HStack(spacing: Space.s2) {
@@ -1524,6 +1563,18 @@ struct ToolsView: View {
                     .foregroundStyle(.secondary)
                     .selectionDisabled()
             }
+        }
+    }
+
+    /// The servers a page knows about but has no tools of.
+    @ViewBuilder
+    private func notImportedNote(_ count: Int) -> some View {
+        if count > 0 {
+            Text("\(counted(count, "server")) not imported yet. Select one in the column on the left to see its tools.")
+                .font(TypeRamp.truthNote)
+                .foregroundStyle(.secondary)
+                .countText()
+                .selectionDisabled()
         }
     }
 
@@ -1817,7 +1868,7 @@ struct ToolsView: View {
             candidate = serverFamilies.first { $0.id == identity }?.header.candidate
         case .candidate(let id):
             candidate = unimportedCandidates.first { $0.id == id }
-        case .all, .allMCP, .commandLine:
+        case .all, .allMCP, .mcpLocation, .commandLine:
             candidate = nil
         }
         if let candidate {

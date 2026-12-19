@@ -102,7 +102,9 @@ struct CloudflareService: Sendable {
     init(
         session: URLSession = PrivateNetworkSession.shared,
         runner: any ProcessRunning = ProcessRunner(allowsStdoutSpooling: false),
-        executablePath: @escaping @Sendable (String) -> String? = { ExecutableLocator.executablePath(named: $0) }
+        executablePath: @escaping @Sendable (String) -> String? = {
+            $0 == "wrangler" ? ExecutableLocator.wranglerPath() : ExecutableLocator.executablePath(named: $0)
+        }
     ) {
         self.session = session
         self.runner = runner
@@ -440,16 +442,20 @@ struct CloudflareService: Sendable {
         guard let wranglerPath = wranglerPath() else {
             throw CloudflareServiceError.wranglerUnavailable
         }
+        var environment = ExecutableLocator.toolEnvironment
+        // Wrangler is a Node script. nvm keeps Node only in the same folder.
+        environment["PATH"] = URL(fileURLWithPath: wranglerPath).deletingLastPathComponent().path
+            + ":" + (environment["PATH"] ?? "")
+        // Wrangler also copies its output into a debug log file unless told
+        // not to. The credential must stay in memory only.
+        environment["WRANGLER_WRITE_LOGS"] = "false"
         do {
             let result = try await runner.run(
                 executablePath: wranglerPath,
                 arguments: ["auth", "token", "--json"],
                 timeoutSeconds: 20,
                 outputByteLimit: 8 * 1024,
-                // Wrangler also copies its output into a debug log file unless
-                // told not to. The credential must stay in memory only.
-                environment: ExecutableLocator.toolEnvironment
-                    .merging(["WRANGLER_WRITE_LOGS": "false"]) { _, new in new },
+                environment: environment,
                 standardInput: nil
             )
             guard result.succeeded, !result.truncatedStdout,

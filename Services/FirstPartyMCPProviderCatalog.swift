@@ -16,7 +16,8 @@ struct FirstPartyMCPProvider: Identifiable, Hashable, Sendable {
         var widgetPresentation: ToolWidgetPresentation? = nil
         var uiActions: [ToolUIAction]? = nil
         /// Replaces the bridge's 60-second default for a call the CLI itself
-        /// lets run long, such as MusicCTL's whole-library New Releases scan.
+        /// lets run longer: a little over the CLI's own limit, so MacRemote
+        /// never gives up on a call, or a change, the CLI is still making.
         var timeoutSeconds: TimeInterval? = nil
     }
 
@@ -370,6 +371,10 @@ enum FirstPartyMCPProviderCatalog {
         }
         policies["delete_reminder"] = .init(approvalPolicy: .everyCall)
         policies["run"] = .init(approvalPolicy: .everyCall, widgetPresentation: plain)
+        // RemCTL gives a batch 300 seconds and a command 600.
+        policies["set_completion", default: .init()].timeoutSeconds = 320
+        policies["delete_reminder", default: .init()].timeoutSeconds = 320
+        policies["run", default: .init()].timeoutSeconds = 620
         return FirstPartyMCPProvider(
             id: "provider.remctl",
             name: "RemCTL",
@@ -381,7 +386,8 @@ enum FirstPartyMCPProviderCatalog {
             toolPolicies: policies,
             // 2 (D87): a family imported beside the retired process tools
             // is imported once more, so those tools carry over.
-            policyRevision: 2,
+            // 3 (D106): longer time limits.
+            policyRevision: 3,
             // The nine tools the retired RemCTL process catalog installed
             // (`git show 08e9bf4^:Services/RemCTLToolCatalog.swift`). Five
             // have a server tool of the same id; `remctl_info`,
@@ -424,7 +430,9 @@ enum FirstPartyMCPProviderCatalog {
             "notesctl_tags", "notesctl_links", "notesctl_attachments", "notesctl_table",
             "notesctl_open_link", "notesctl_mkfolder", "notesctl_move", "notesctl_pin",
             "notesctl_unpin", "notesctl_check", "notesctl_uncheck", "notesctl_checklist_add",
-            "notesctl_import_markdown", "notesctl_add_tags"
+            "notesctl_import_markdown", "notesctl_add_tags", "notesctl_transcribe_audio",
+            "notesctl_attach_file", "notesctl_create_with_attachment",
+            "notesctl_preview_batch", "notesctl_apply_batch"
         ] {
             policies[tool] = .init(widgetPresentation: plain)
         }
@@ -436,6 +444,11 @@ enum FirstPartyMCPProviderCatalog {
         }
         policies["notesctl_remove_tags"] = .init(approvalPolicy: .everyCall, widgetPresentation: plain)
         policies["notesctl_run"] = .init(approvalPolicy: .everyCall, widgetPresentation: plain)
+        // NotesCTL gives a transcription 920 seconds. Its host gives any
+        // other command, such as a batch of 100 notes, 900.
+        for long in ["notesctl_transcribe_audio", "notesctl_apply_batch", "notesctl_run"] {
+            policies[long, default: .init()].timeoutSeconds = 940
+        }
         return FirstPartyMCPProvider(
             id: "provider.notesctl",
             name: "NotesCTL",
@@ -445,7 +458,7 @@ enum FirstPartyMCPProviderCatalog {
             serveArguments: ["mcp", "serve", "--client", "macremote"],
             widgetPresentation: rows,
             toolPolicies: policies,
-            policyRevision: 2,
+            policyRevision: 3,
             // The 19 tools the retired NotesCTL process catalog installed
             // (`git show 08e9bf4^:Services/NotesCTLToolCatalog.swift`). All 19
             // exist on the server under the same ids.
@@ -496,6 +509,15 @@ enum FirstPartyMCPProviderCatalog {
             policies[broad] = .init(approvalPolicy: .everyCall)
         }
         policies["mailctl_run"] = .init(approvalPolicy: .everyCall, widgetPresentation: lookup)
+        // MailCTL gives Mail 180 seconds to make a change, and a search
+        // through message text as long.
+        for long in [
+            "mailctl_search", "mailctl_archive", "mailctl_move", "mailctl_flag", "mailctl_mark_read",
+            "mailctl_draft_create", "mailctl_reply_draft", "mailctl_forward_draft",
+            "mailctl_mailbox_create", "mailctl_rule_set_enabled", "mailctl_run"
+        ] {
+            policies[long, default: .init()].timeoutSeconds = 200
+        }
         return FirstPartyMCPProvider(
             id: "provider.mailctl",
             name: "MailCTL",
@@ -505,7 +527,7 @@ enum FirstPartyMCPProviderCatalog {
             serveArguments: ["mcp", "serve"],
             widgetPresentation: card,
             toolPolicies: policies,
-            policyRevision: 1
+            policyRevision: 2
         )
     }()
 
@@ -524,6 +546,15 @@ enum FirstPartyMCPProviderCatalog {
             policies[helper] = .init(widgetPresentation: lookup)
         }
         policies["photoctl_run"] = .init(approvalPolicy: .everyCall, widgetPresentation: lookup)
+        // PhotoCTL gives each file it downloads from iCloud or compares 600
+        // seconds, and one call can have many, so these get an hour. A search
+        // for text in images has 180 seconds, a preview 90.
+        for long in ["photoctl_export", "photoctl_match", "photoctl_duplicates", "photoctl_run"] {
+            policies[long, default: .init()].timeoutSeconds = 3_600
+        }
+        for long in ["photoctl_search", "photoctl_preview"] {
+            policies[long, default: .init()].timeoutSeconds = 200
+        }
         return FirstPartyMCPProvider(
             id: "provider.photoctl",
             name: "PhotoCTL",
@@ -533,7 +564,7 @@ enum FirstPartyMCPProviderCatalog {
             serveArguments: ["mcp", "serve"],
             widgetPresentation: card,
             toolPolicies: policies,
-            policyRevision: 1
+            policyRevision: 2
         )
     }()
 

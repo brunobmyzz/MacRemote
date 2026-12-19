@@ -16,7 +16,7 @@ to pre-redesign patterns:
 
 - `docs/design/DESIGN-SPEC.md` — information architecture, every page's layout,
   onboarding flow, the parity mapping (§7), and the binding decision log (§1.2,
-  decisions D1–D103). When in doubt about *what* a screen does, this wins.
+  decisions D1–D106). When in doubt about *what* a screen does, this wins.
   Removing a feature is allowed when the decision log records it.
 - `docs/design/DESIGN-GUIDELINES.md` — the living rulebook: design tokens,
   component library, the Liquid Glass usage map, and the copy glossary. When in
@@ -85,6 +85,11 @@ While a helper runs, a second `MacRemote` process runs beside it: the tether
 `--tether-helper`. It stops the helper if the app crashes or is killed. Keep
 `MacRemoteMain.main()` checking for that flag before any app code, and never
 pass a tether executable from tests.
+
+Wrangler, which Your Domain can use, is also looked for where mise and nvm put
+it (`ExecutableLocator.wranglerPath`, D105). Keep those folders out of
+`searchDirectories`: mise's commands are all links to `mise`, and their Node
+and Python would take over other tools' scripts.
 
 The Tailscale command is app infrastructure too (`TailnetService`, D93). It is
 looked for only at its fixed paths (`TailnetService.commandPaths`), never in

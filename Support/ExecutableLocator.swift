@@ -67,6 +67,25 @@ enum ExecutableLocator {
         return nil
     }
 
+    /// Wrangler, also where mise and nvm put it. Their folders are left out of
+    /// `searchDirectories` on purpose: every mise command is a link to `mise`
+    /// itself, and their Node and Python would take over other tools' scripts.
+    static func wranglerPath(homeDirectory: String = homeDirectory) -> String? {
+        executablePath(named: "wrangler")
+            ?? executablePath(named: "wrangler", in: versionManagerDirectories(homeDirectory: homeDirectory))
+    }
+
+    /// mise's one folder of commands, then each Node version nvm installed,
+    /// newest first.
+    static func versionManagerDirectories(homeDirectory: String) -> [String] {
+        let nvm = homeDirectory + "/.nvm/versions/node"
+        let versions = (try? FileManager.default.contentsOfDirectory(atPath: nvm)) ?? []
+        return [homeDirectory + "/.local/share/mise/shims"]
+            + versions
+                .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+                .map { "\(nvm)/\($0)/bin" }
+    }
+
     static func executablePath(candidates: [String]) -> String? {
         candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }

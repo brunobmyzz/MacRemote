@@ -52,6 +52,31 @@ struct ToolRegistryTests {
         }
     }
 
+    /// #32: a Wrangler installed with npm under mise or nvm is found, newest
+    /// Node first, and their folders stay off every other tool's PATH.
+    @Test func wranglerIsFoundUnderMiseAndNVM() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacRemoteVersionManagerTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        for version in ["v9.11.2", "v22.24.0", "v18.20.4"] {
+            try FileManager.default.createDirectory(
+                at: home.appendingPathComponent(".nvm/versions/node/\(version)/bin"), withIntermediateDirectories: true
+            )
+        }
+        let directories = ExecutableLocator.versionManagerDirectories(homeDirectory: home.path)
+        #expect(directories.map { $0.replacingOccurrences(of: home.path, with: "~") } == [
+            "~/.local/share/mise/shims",
+            "~/.nvm/versions/node/v22.24.0/bin",
+            "~/.nvm/versions/node/v18.20.4/bin",
+            "~/.nvm/versions/node/v9.11.2/bin"
+        ])
+        let wrangler = home.appendingPathComponent(".nvm/versions/node/v18.20.4/bin/wrangler")
+        try Data("#!/usr/bin/env node\n".utf8).write(to: wrangler)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrangler.path)
+        #expect(ExecutableLocator.executablePath(named: "wrangler", in: directories) == wrangler.path)
+        #expect(!ExecutableLocator.searchDirectories.contains { $0.contains("/mise/") || $0.contains("/.nvm/") })
+    }
+
     @Test func npmPrefixIsReadFromCommonNPMRCForms() {
         func prefix(_ npmrc: String) -> String? {
             ExecutableLocator.npmPrefix(fromNPMRC: npmrc, homeDirectory: "/Users/example")
