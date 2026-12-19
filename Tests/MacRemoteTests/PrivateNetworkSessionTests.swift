@@ -96,6 +96,7 @@ struct PrivateNetworkSessionTests {
         (200, #"{"result":"composable-architecture-docs"}"#, false),
         (200, #"{"error":"composable-architecture-docs"}"#, true),
         (200, #"{"result":{"isError":true,"content":"composable-architecture-docs"}}"#, true),
+        (200, #"{"result":{"status":"failed","statusMessage":"composable-architecture-docs"}}"#, true),
         (404, #"{"result":"composable-architecture-docs"}"#, true),
     ])
     func hidesAPartOfTheAddressOnlyInARefusal(status: Int, body: String, isHidden: Bool) async throws {

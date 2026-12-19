@@ -231,11 +231,12 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
 
     func save(_ credential: MCPUpstreamOAuthCredential, for serverURL: String) throws {
         let account = Self.account(for: serverURL)
-        try write(credential, for: serverURL)
-        lock.lock()
-        cache[account] = credential
-        knownAbsent.remove(account)
-        lock.unlock()
+        // One step, so a refused old sign-in is never removed in between.
+        try lock.withLock {
+            try write(credential, for: serverURL)
+            cache[account] = credential
+            knownAbsent.remove(account)
+        }
     }
 
     func remove(for serverURL: String) {
@@ -953,7 +954,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         }
         guard (200..<300).contains(status) else {
             let error = object["error"] as? String
-            guard Self.isRefusal(status: status, error: error, hasAnswer: data.isEmpty || !object.isEmpty) else {
+            guard Self.isRefusal(status: status, error: error, hasAnswer: data.isEmpty || !MCPHTTPResponseBody.snippet(of: data).isEmpty) else {
                 throw MCPUpstreamOAuthError.serverUnavailable("HTTP \(status).")
             }
             let description = object["error_description"] as? String
@@ -970,14 +971,19 @@ struct MCPUpstreamOAuthClient: Sendable {
     /// Some services use another status with the same name. Any other failure
     /// (a server in trouble, a firewall's page, "slow down") says nothing
     /// about the token, so it must not read as the server refusing it.
-    /// `hasAnswer` is false for a body that isn't a JSON object.
+    /// `hasAnswer` is false for a web page, which a proxy answers with.
     private static func isRefusal(status: Int, error: String?, hasAnswer: Bool) -> Bool {
         guard status < 500, status != 429, !temporaryErrors.contains(error ?? "") else { return false }
         return ["invalid_grant", "invalid_client", "unauthorized_client"].contains(error ?? "")
             || (status == 400 || status == 401) && hasAnswer
     }
 
-    private static let temporaryErrors: Set = ["temporarily_unavailable", "server_error", "slow_down", "ratelimited"]
+    /// The standard's names, then Slack's and other common ones.
+    private static let temporaryErrors: Set = [
+        "temporarily_unavailable", "server_error", "slow_down",
+        "ratelimited", "rate_limited", "too_many_requests", "request_timeout",
+        "service_unavailable", "internal_error", "fatal_error"
+    ]
 
     private static func credential(
         from token: [String: Any],

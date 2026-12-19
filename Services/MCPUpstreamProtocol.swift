@@ -825,12 +825,16 @@ enum MCPHTTPResponseBody {
         }
     }
 
-    /// True when a reply says no: a failed status, a JSON-RPC error, or a
-    /// tool's own error.
+    /// True when a reply says no: a failed status, a JSON-RPC error, a tool's
+    /// own error, or a task that failed or ended with one.
     private static func isRefusal(_ response: URLResponse, body: Data) -> Bool {
         guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return true }
         let message = jsonRPCMessage(from: body)
-        return message?["error"] != nil || (message?["result"] as? [String: Any])?["isError"] as? Bool == true
+        if let error = message?["error"], !(error is NSNull) { return true }
+        let result = message?["result"] as? [String: Any]
+        let taskResult = result?["result"] as? [String: Any]
+        return result?["status"] as? String == "failed"
+            || [result, taskResult].contains { $0?["isError"] as? Bool == true }
     }
 
     /// The sign-in values in a request's headers: `Authorization`, with and

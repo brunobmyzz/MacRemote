@@ -420,6 +420,8 @@ struct MCPUpstreamOAuthTests {
         (400, #"{"error":"invalid_grant"}"#, false),
         (200, #"{"error":"bad_refresh_token"}"#, false),
         (200, "<html>Back soon</html>", true),
+        (200, #"{"ok":false,"error":"service_unavailable"}"#, true),
+        (401, "Invalid refresh token", false),
         (403, #"{"error":"invalid_grant"}"#, false),
         (403, #"{"error":"Forbidden"}"#, true),
         (400, "<html>Back soon</html>", true),
