@@ -491,6 +491,8 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   working directory: it is `/`, where a relative path names any file.
 - Send every network request through `PrivateNetworkSession.shared`, never
   `URLSession.shared`, which writes sign-in headers to a cache file on disk.
+  The one exception is `CloudflaredDownloader`, which has its own session
+  without a cache, because that download moves between a fixed list of hosts.
   Only the Cloudflare helper's download has a session of its own.
 - Serialize JSON with `JSONSerialization.checkedData`; `data(withJSONObject:)`
   raises an uncatchable exception on non-finite numbers.

@@ -76,6 +76,19 @@ struct PrivateNetworkSessionTests {
         #expect(String(decoding: data, as: UTF8.self) == "No access for [hidden] or key [hidden] in eu-west-1")
     }
 
+    /// The same, when the reply is JSON that writes "/" as "\\/", and when the
+    /// key is part of the address. A tool argument is not a sign-in.
+    @Test func hidesAKeyHoweverItWasSentButNotAToolsArgument() async throws {
+        let server = try LoopbackHTTPServer { _ in
+            .init(status: 404, body: #"{"error":"kJ8\/q2Vv+Zr1 at /mcp?api_key=in-the-address for automation"}"#)
+        }
+        var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(server.port)/mcp?api_key=in-the-address")))
+        request.setValue("Bearer kJ8/q2Vv+Zr1", forHTTPHeaderField: "Authorization")
+        request.setValue("automation", forHTTPHeaderField: "Mcp-Param-Keyword")
+        let (data, _) = try await MCPHTTPResponseBody.data(for: request, session: PrivateNetworkSession.shared)
+        #expect(String(decoding: data, as: UTF8.self) == #"{"error":"[hidden] at /mcp?api_key=[hidden] for automation"}"#)
+    }
+
     @Test func fileTransferNeverReachesNetworkCachesOrCookies() throws {
         let home = FileManager.default.temporaryDirectory.appending(path: "home-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }

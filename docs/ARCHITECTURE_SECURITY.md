@@ -1038,11 +1038,12 @@ own redirect rules. The session keeps no cache, cookies, or passwords on disk,
 and it follows a redirect only to the same scheme, host, and port, so a server
 can't have MacRemote carry a sign-in or a tool's arguments to another host.
 Never use `URLSession.shared`: it writes requests, `Authorization` header
-included, to a cache file that other programs on the Mac can read. MacRemote 1.6 and earlier did that; at
-launch, `clearSharedCache` deletes the file they left. A reply that repeats a
-credential from the request's own headers has it replaced with `[hidden]`
-before anything reads it, so an upstream error can't pass MacRemote's sign-in
-on to the calling app. Only exact copies are found. A server that encodes the
+included, to a cache file that other programs on the Mac can read. MacRemote
+1.6 and earlier did that; at launch, `clearSharedCache` deletes the file they
+left. A reply that repeats a credential from the request's own headers or
+address has it replaced with `[hidden]` before anything reads it, so an
+upstream error can't pass MacRemote's sign-in on to the calling app. Only
+exact copies are found. A server that encodes the
 credential first gets past this, and it has the credential anyway.
 
 ### Upstream sign-in (OAuth) for imported HTTP servers

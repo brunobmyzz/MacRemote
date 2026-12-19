@@ -818,15 +818,33 @@ enum MCPHTTPResponseBody {
     }
 
     /// The sign-in values a request carries: `Authorization`, with and without
-    /// its scheme, and any header named like a key.
+    /// its scheme, any header named like a key, and a key inside the address.
+    /// An `Mcp-` header repeats a tool argument, which is the app's own data.
     private static func credentials(in request: URLRequest) -> [String] {
-        (request.allHTTPHeaderFields ?? [:]).flatMap { name, value -> [String] in
-            guard name.range(of: "auth|key|token|secret|cookie", options: [.regularExpression, .caseInsensitive]) != nil else {
+        let inHeaders = (request.allHTTPHeaderFields ?? [:]).flatMap { name, value -> [String] in
+            guard !name.lowercased().hasPrefix("mcp-"),
+                  name.range(of: secretName, options: [.regularExpression, .caseInsensitive]) != nil else {
                 return []
             }
             return [value] + value.split(separator: " ").dropFirst().map(String.init)
         }
+        guard let url = request.url, let address = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return inHeaders
+        }
+        let inPath = address.percentEncodedPath.split(separator: "/").map(String.init)
+            .filter(LocalMCPScanner.isSecretLikeURLSegment)
+        let inQuery = (address.percentEncodedQueryItems ?? []).flatMap { item -> [String] in
+            guard let value = item.value,
+                  LocalMCPScanner.isSecretLikeURLSegment(value)
+                    || item.name.range(of: secretName, options: [.regularExpression, .caseInsensitive]) != nil else {
+                return []
+            }
+            return [value, value.removingPercentEncoding ?? value]
+        }
+        return inHeaders + inPath + inQuery
     }
+
+    private static let secretName = "auth|key|token|secret|cookie"
 
     /// Replaces each credential with "[hidden]". A server that repeats what it
     /// was sent, usually in an error message, must not pass MacRemote's

@@ -54,7 +54,7 @@ private final class SameHostRedirects: NSObject, URLSessionTaskDelegate {
         guard let original = task.originalRequest, let from = original.url, let to = request.url,
               from.scheme?.lowercased() == to.scheme?.lowercased(),
               from.host?.lowercased() == to.host?.lowercased(),
-              from.port == to.port else {
+              Self.port(of: from) == Self.port(of: to) else {
             return nil
         }
         // The system drops this header from every redirect, even to the same
@@ -62,5 +62,10 @@ private final class SameHostRedirects: NSObject, URLSessionTaskDelegate {
         var request = request
         request.setValue(original.value(forHTTPHeaderField: "Authorization"), forHTTPHeaderField: "Authorization")
         return request
+    }
+
+    /// `https://host` and `https://host:443` are the same place.
+    private static func port(of url: URL) -> Int? {
+        url.port ?? ["http": 80, "https": 443][url.scheme?.lowercased() ?? ""]
     }
 }
