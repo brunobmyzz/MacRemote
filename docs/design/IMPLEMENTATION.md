@@ -84,12 +84,13 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 | `ConnectionView.swift` | The cockpit page; hosts hero + cards + Setup checklist + activity strip | §4 |
 | `ConnectionHero.swift` | **The one custom-glass component** (`GlassEffectContainer`); pure (`ConnectionHeroState`/`ConnectionHeroActions`/`isCompact`) so onboarding reuses it | §4.1 |
 | `ConnectionReadinessCard.swift` | Real five-row readiness card (`AppModel.connectionReadiness`); rows expandable in every state (D1) | §4.2 |
-| `ConnectionAddressCard.swift` | Instant Link / Your Domain, ordered sign-in (Wrangler or pasted token) → domain load → domain/subdomain → deploy flow, `DeployStageList`, AppKit-backed secure token field (AutoFill disabled for opaque API credentials); also **defines `CloudflaredHelperSetup`**, the shared managed-helper offer that `WelcomeView` reuses | §4.3 |
+| `ConnectionAddressCard.swift` | Instant Link / Your Domain, ordered sign-in (Wrangler or pasted token) → domain load → domain/subdomain → deploy flow, `DeployStageList`, the API token in a `SecretField`; also **defines `CloudflaredHelperSetup`**, the shared managed-helper offer that `WelcomeView` reuses | §4.3 |
 | `ConnectionTailnetCard.swift` | `ConnectionTailnetTile` + `ConnectionTailnetCard` (D93): the **Share on Your Tailnet** switch, the **Port** field (D102), a state chip, the tailnet address with **Copy**, the **Connect from another Mac** commands, and each problem's sentence and fix; `tailnetSummaryLine` is shared by the tile and the collapsed card | §4.4 |
 | `ToolsView.swift` | The Tools page (D63): an `HStack` of the source column and one page per source; filter chips, Group By, category/source/capability sections, server sections with **Open**, the candidate tool preview, the All MCP Servers scan status, Scan, **Add MCP Server…** (D94), Add ▾ (Add from Library… / Add MCP Server… / Scan for MCP Servers), the Remove Server confirmation (`ServerRemovalRequest`). Multi-selection (D92): the keys and the bulk verbs act only on the selected tools drawn on the page (filter chip, search, open sections; `ToolMultiSelection.inView`), for one selected tool or many; the inspector still shows a lone selected tool whose row is out of view; a selected row's context menu offers **Share N Tools** / **Stop Sharing N Tools** / **Remove N Tools…**, ⌫ asks once, the "Remove N tools?" confirmation removes the set captured when it opened (`deleteUserTools(ids:)`), and ⌃⌘S / ⌘D / ⌘⏎ act only on a single selected tool | §5.1, D92 |
 | `ToolsSourceColumn.swift` | `ToolsSource` (persisted selection), the source list, `MCPServerStatus` (chip + column glyph per state) | §5.1, D63 |
-| `ToolsServerHeader.swift` | `ToolsPageHeader` plus the imported-server and candidate pages: Sign In…/Sign Out (D62), Refresh, sharing picker, Import, endpoint, progress, errors; the More menu's **Remove Server…** on a server from MacRemote's own list (D94) | §5.1, D62/D63/D94 |
-| `AddMCPServerSheet.swift` | Add MCP Server (D94): Name, Command \| Address, the command preview (one chip per item from `AddedMCPServers.commandItems(from:)`), optional Environment lines, inline problems; **Add Server** calls `AppModel.addMCPServer(name:server:)` | §5.1, D94 |
+| `ToolsServerHeader.swift` | `ToolsPageHeader` plus the imported-server and candidate pages: Sign In…/Sign Out (D62), Refresh, sharing picker, Import, endpoint, progress, errors. `ServerMoreMenu`, shared by both pages, holds Sign In…, **Sign-In Options…** (D103), Sign Out, and **Remove Server…** (D94), each only where it works. `ServerProblemNote` puts a Sign-In Options… button under a message that names it. A server on another computer says where its tools run and when they were last checked | §5.1, D62/D63/D94/D103 |
+| `AddMCPServerSheet.swift` | Add MCP Server (D94): Name, Command \| Address, the command preview (one chip per item from `AddedMCPServers.commandItems(from:)`), optional Environment lines, inline problems. An address adds `MCPServerSignInFields`. **Add Server** calls `AppModel.addMCPServer(name:server:signIn:)`, which also refuses an address the list already has | §5.1, D94, D103 |
+| `MCPServerSignIn.swift` | `MCPServerSignInFields` (the Sign-in picker and the fields of each way, bound to `MCPServerSignInOptions`), `MCPServerSignInOptionsSheet` (Sign-In Options…; Save calls `AppModel.changeMCPServerSignInOptions(candidateID:to:)`), and the form pieces both sheets share, `MachineFormField` and `FormNote` | §5.1, D103 |
 | `ToolInspector.swift` | `.inspector` — Overview; Definition owns the 1 s–24 h timeout; Shared With at the top of Overview, Activity + Test/Duplicate/Remove. With several tools selected (D92): "N tools selected", Share With… and Remove…, and "M built-in tools can't be removed." when built-in tools are selected | §5.1, D92 |
 | `SkillsView.swift` | The Skills page (D90): a fixed 300 pt column (All / Shared / Not Shared / Issues chips; toolbar Sort By and source Filter menus, `SkillsSort` / `SkillsSource`; **My Skills** first: the folder row and its skills, then Built into MacRemote / From MCP Servers / Found on This Mac) and the detail: `MySkillsOverview` (folder header, trust note, cards, the no-folder and missing-folder states), `SkillEditor` for an owner skill, `SkillReader` (the editor read-only, over `skillPreview`) for any other, `SkillPreviewPane` for a refused bridged one. Also `NewSkillSheet`, `RenameSkillSheet`, the Move to Trash confirmation, and the folder picker | §5.1a, D90 |
 | `SkillViews.swift` | `SkillRowView` (name, `originDescription`, description, Not Shared / Can't Share, Edited dot, sharing picker, refusal line) and `SkillPreviewPane` (D84's read-only view, now only for a refused bridged skill: origin, refusal or omission, description, address/size/file grid, each file's served text) | §5.1a, D84 |
@@ -99,10 +100,10 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 | `SharedWith.swift` | `SharingButton`, `SharingPicker`, `ToolSharingButton` and `SkillAppsButton` show and edit a single audience. The picker holds a draft until Apply. | §5.1, §5.1a, D99 |
 | `AppsView.swift` | `AppCard` per connected app + per-category policy groups; page-level app search (`AppsView.matches(_:query:)`), in-card tool filter, session chip only while waiting or expired (D97), **Sign Out…**, 30 s liveness `.task` | §5.2 |
 | `RequestsView.swift` | Pending (`ApprovalCard` inline) + session history + Deny-All bar | §5.3 |
-| `ApprovalCard.swift` | The approval anatomy (actor/capability/scope/countdown); window + inline + onboarding variants. `ApprovalArgumentList` shows every argument of a tool call in full (D68) and says "More below…" when its box holds more than it shows; `consequenceSection` shows a sign-in's matching code and return destination (D69) | §5.4 |
+| `ApprovalCard.swift` | The approval anatomy (actor/capability/scope/countdown); window + inline + onboarding variants. `ApprovalArgumentList` shows every argument of a tool call in full (D68) and says "More below…" when its box holds more than it shows; `consequenceSection` shows a sign-in's matching code and return destination (D69). `capabilitySentence(_:remoteHost:)` names the other computer a tool acts on (D103); `ApprovalWindowView` announces the same sentence | §5.4 |
 | `ApprovalWindowView.swift` | Floating-window host; "1 of N" paging over `pendingInterrupts`; reports the card on screen through `AppModel.presentedInterruptID` (D70) | §5.4 |
 | `ActivityView.swift` | Log list, level + Events/Everything filters, Export/Copy/Clear | §5.5 |
-| `SettingsView.swift` | General / Notifications / Security panes. General splits into `ConnectorSetupSteps`, `ConnectorSignInMethodRow` (read-only), `ConnectorAdvancedSignIn` (**the only** `setConnectorAuthMode` call site), `ResultCardsSettingsSection` (own file, `ResultCardsSettingsSection.swift`, D77), `StartupSettingsSection` (Open at login and Go public at launch, D76), and `CloudflareHelperSettingsSection` | §5.6 |
+| `SettingsView.swift` | General / Notifications / Security panes. General holds **Keep Sign-Ins Fresh** (D103, bound to `AppModel.keepSignInsFresh`) and splits into `ConnectorSetupSteps`, `ConnectorSignInMethodRow` (read-only), `ConnectorAdvancedSignIn` (**the only** `setConnectorAuthMode` call site), `ResultCardsSettingsSection` (own file, `ResultCardsSettingsSection.swift`, D77), `StartupSettingsSection` (Open at login and Go public at launch, D76), and `CloudflareHelperSettingsSection` | §5.6 |
 | `WelcomeView.swift` | Five-screen onboarding; reuses ConnectionHero + ApprovalCard + AccessFixer; S2 keeps all catalog bundles and adds an explicit optional Current Date starter card for Macs with no optional CLIs; S4 chooses Instant Link or hands Your Domain off to the expanded Address form; S1 flags copies running outside `/Applications` | §3, D59 |
 
 ## Design system (`Views/DesignSystem/`) — replaces the old `SharedViews.swift`
@@ -113,6 +114,8 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 - `DeferredSwitch.swift` — `DeferredSwitchToggleStyle` (`.deferredSwitch`, and
   `.deferredFormSwitch` for a grouped Form), the only switch style (D95):
   AppKit's `NSSwitch`, set after SwiftUI's update.
+- `SecretField.swift` — the masked field for a key, token, or client secret, used
+  by the Address card and the MCP server sign-in fields (D103).
 - `Components.swift` — `StatusOrb`, `FlowLayout` (wrapping chip rows), `StatChip`, `StateChip`, `Card` (collapsed-
   summary variant), `KeyValueGrid`/`KeyValueRow`, `CopyButton` (writes pasteboard
   + calls injected audit closure), `MonoValue`, `CountdownRing`, `ActivityLogRow`,
@@ -1650,8 +1653,25 @@ AppModel (`Stores/AppModel+RemoteMCP.swift`, with the import itself in
   by default). `startKeepingSignInsFresh()` runs the refresher from
   `applicationDidFinishLaunching`.
 - For the page: `signInState(of:)`, `lastToolCheck(of:)`,
-  `LocalMCPServerCandidate.remoteHost`, `mcpSignInNeedsOwnApp`.
+  `LocalMCPServerCandidate.remoteHost`, `MCPServerSignInOptions.problem` (why
+  the fields can't be saved yet, or nil).
 - Tests: `RemoteMCPAppModelTests.swift`.
+
+Views:
+
+- `ToolsView` owns the Sign-In Options… sheet and offers it only for an address
+  in MacRemote's own list (`optionsAction(for:serverName:)`). Signing in or
+  changing the options can give an imported server a new runtime identity;
+  `signInPage` remembers the server, and `followImportedFamily()` moves the
+  page with it.
+- `ServerProblemNote.namesSignInOptions(_:)` finds the messages that get the
+  button by the name they use for it, so an error needs no extra flag.
+- `ToolCallApprovalRequest.remoteHost` carries `mcpBridgeRemoteHost` to the
+  Approval window, Requests, and VoiceOver (`ToolCallApprovalCoordinatorTests`).
+- `SecretField` masks keys and secrets. SwiftUI's `SecureField` can freeze a
+  large window on macOS 27.
+- A `Menu` that shows only an icon is missing from the accessibility tree on
+  macOS 27.2, so More keeps its word.
 
 ## Automatic discovery (added 2026-07-04)
 
@@ -1700,8 +1720,8 @@ their server; configured-but-offline servers are preserved.
 
 ### Servers the owner adds in MacRemote (added 2026-12-04)
 
-Spec: DESIGN-SPEC D94, issue #17. The owner can add a command or an HTTP
-address on this Mac without editing another app's config.
+Spec: DESIGN-SPEC D94 (issue #17) and D103. The owner can add a command or an
+address, on this Mac or another computer, without editing another app's config.
 
 - List: `~/Library/Application Support/MacRemote/mcp-servers.json`, shaped
   `{"mcpServers": {"<name>": {"command", "args", "env"?} | {"type": "http", "url"}}}`.
