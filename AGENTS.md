@@ -547,8 +547,9 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
 - Renew a sign-in only through `MCPUpstreamOAuthStore.refreshOnce`: services
   replace the refresh token each time, so two renewals at once end the sign-in.
   Name the sign-in to renew or forget: the stored one may be newer than the one
-  a server refused. Never renew what can't be saved (a locked Keychain), and
-  let a quit wait for a renewal in progress.
+  a server refused. Never renew what can't be saved (a locked Keychain), never
+  report a sign-in the Keychain won't open as missing, and let a quit wait for
+  a renewal in progress.
   `MCPSignInRefresher` never opens a browser and does nothing while Keep
   Sign-Ins Fresh is off. Forget a sign-in only when the server refused it, never
   because it was unreachable.

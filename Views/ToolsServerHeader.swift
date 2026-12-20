@@ -347,10 +347,11 @@ private struct ServerMoreMenu: View {
 
     /// Some servers list their tools without a sign-in and ask for one only
     /// when a tool runs (Google), or list more with one (Hugging Face), so a
-    /// server on another computer can always be signed in to (D103). One that
-    /// asked for it has the button on its page instead.
+    /// server on another computer can always be signed in to (D103). So can one
+    /// whose saved sign-in the Keychain won't open. One that asked for it has
+    /// the button on its page instead.
     private var offersSignIn: Bool {
-        candidate.remoteHost != nil && candidate.bridgeable
+        (candidate.remoteHost != nil || candidate.usesUpstreamOAuth) && candidate.bridgeable
             && !candidate.usesSavedAPIKey && !isSignedIn
             && status.kind != .needsSignIn && status.kind != .signingIn
     }

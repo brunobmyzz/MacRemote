@@ -61,6 +61,12 @@ struct MCPSignInRefresherTests {
         await #expect(throws: MCPUpstreamOAuthError.keychainLocked) {
             try await service.client.accessToken(for: service.url("/notes"))
         }
+        // As after a relaunch, when the sign-in was never read.
+        let relaunched = MCPUpstreamOAuthClient(store: MCPUpstreamOAuthStore(keychain: service.keychain), openURL: { _ in })
+        #expect(relaunched.isSignedIn(serverURL: service.url("/notes")))
+        await #expect(throws: MCPUpstreamOAuthError.keychainLocked) {
+            try await relaunched.accessToken(for: service.url("/notes"))
+        }
 
         #expect(service.renewals == 0)
         #expect(service.refused.value.isEmpty)
@@ -81,6 +87,22 @@ struct MCPSignInRefresherTests {
 
         #expect(used?.accessToken == "token-notes-2")
         #expect(service.renewals == 1)
+    }
+
+    @Test("A new sign-in is renewed and kept while the renewal of the old one is still being refused")
+    func newSignInDuringAnOldRenewal() async throws {
+        let service = try SignInService(delay: 0.3)
+        let client = service.client
+        try service.signIn("/notes", expiresIn: -60, refreshToken: "ended")
+        async let old = client.accessToken(for: service.url("/notes"))
+        while service.renewals == 0 { try await Task.sleep(for: .milliseconds(10)) }
+
+        try service.signIn("/notes", expiresIn: -60)
+        async let new = client.accessToken(for: service.url("/notes"))
+
+        #expect(try await [old, new] == ["token-notes-2", "token-notes-2"])
+        #expect(service.credential("/notes")?.refreshToken == "refresh-notes-2")
+        #expect(service.renewals == 2)
     }
 
     /// The service would refuse the second use of a refresh token and end the

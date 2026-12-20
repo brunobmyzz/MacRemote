@@ -164,6 +164,38 @@ struct RemoteMCPServersTests {
         #expect(!server.requests.contains { $0.path == "/token" })
     }
 
+    @Test("A sign-in the Keychain won't open is not a missing one", arguments: ["call", "scan"])
+    func lockedSignIn(place: String) async throws {
+        let server = try MockMCPServer(offersSignIn: true) { request in
+            request.headers["authorization"] == "Bearer token-1" ? nil : .init(status: 401)
+        }
+        let keychain = InMemoryKeychainSecretStore()
+        try MCPUpstreamOAuthStore(keychain: keychain).save(.mock(tokenEndpoint: server.url), for: server.url)
+        let signIns = MCPUpstreamOAuthStore(keychain: keychain)
+        let use: () async throws -> String? = {
+            if place == "call" {
+                let tool = bridgedTool(at: server.url, headers: [.upstreamOAuthAuthorization])
+                let outcome = try await makeBridge(signIns: signIns).call(tool: tool, parameters: [:])
+                #expect(!outcome.needsSignIn)
+                return outcome.succeeded ? nil : outcome.stderr
+            }
+            let scanner = makeScanner(signIns: signIns)
+            do {
+                _ = try await scanner.probe(candidate: scanner.withStoredSignIn(candidate(at: server.url)))
+                return nil
+            } catch {
+                #expect(!LocalMCPScanner.isSignInRequired(error))
+                return error.localizedDescription
+            }
+        }
+
+        keychain.setLocked(true, account: MCPUpstreamOAuthStore.account(for: server.url))
+        #expect(try await use() == MCPUpstreamOAuthError.keychainLocked.localizedDescription)
+        #expect(server.requests.isEmpty)
+        keychain.setLocked(false, account: MCPUpstreamOAuthStore.account(for: server.url))
+        #expect(try await use() == nil)
+    }
+
     @Test("A server that lists its tools to anyone but wants a sign-in for a call is reported as needing one")
     func callThatNeedsASignIn() async throws {
         let server = try MockMCPServer(offersSignIn: true) { request in

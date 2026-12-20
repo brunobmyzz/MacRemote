@@ -1530,15 +1530,16 @@ itself, the way Codex and Claude Code do.
   `code_verifier` and `resource`. The wait ends at the timeout or when the
   sign-in is cancelled, and the listener closes either way. `refresh` runs
   only when the server issued a refresh token, and callers that overlap for
-  one server share one exchange (`MCPUpstreamOAuthStore.refreshOnce`);
+  one sign-in share one exchange (`MCPUpstreamOAuthStore.refreshOnce`);
   `accessToken(for:)` refreshes an expired token; `refreshRejectedSignIn`
   handles a 401 to a stored sign-in for both the bridge and the scanner (one
   refresh). It takes the header that was refused, and `refresh` the sign-in to
   renew: when the store holds another one by then, that one is used as it is.
   Either one forgets a sign-in the server refuses to renew, so the
   Tools page asks for a new one. A refresh throws `keychainLocked` before it
-  asks the server when the result could not be saved, and
-  `prepareForConfirmedQuit` waits for one in progress
+  asks the server when the result could not be saved. `accessToken(for:)` throws
+  it too when the Keychain won't open a saved sign-in, which counts as signed in
+  (`isSignedIn`). `prepareForConfirmedQuit` waits for one in progress
   (`MCPUpstreamOAuthStore.waitForRefreshes`). `signOut` forgets it at once, then revokes when the
   server offers `revocation_endpoint`; tokens from a renewal that ends after it
   are revoked too. Each sign-in request has a 30-second deadline and a 1 MiB
