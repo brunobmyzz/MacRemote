@@ -3299,10 +3299,11 @@ final class AppModel {
 
     // MARK: Upstream sign-in (D62)
 
-    /// True when MacRemote holds its own sign-in for this HTTP MCP server.
+    /// True when MacRemote can use its own sign-in for this HTTP MCP server.
+    /// False while the Keychain won't open a saved one.
     func isMCPServerSignedIn(serverURL: String?) -> Bool {
         guard let serverURL else { return false }
-        return upstreamOAuthStore.isSignedIn(serverURL)
+        return upstreamOAuthStore.credential(for: serverURL) != nil
     }
 
     /// Signs in to a server that answered a check with "sign in first": the

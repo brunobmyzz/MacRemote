@@ -34,10 +34,11 @@ extension AppModel {
 
     /// True when the owner has to sign in before an imported server's tools
     /// work. Never for a server with a saved key: until the key works, its
-    /// tools still name the sign-in they were imported with.
+    /// tools still name the sign-in they were imported with. Nor for a saved
+    /// sign-in the Keychain won't open.
     func needsSignIn(_ candidate: LocalMCPServerCandidate?, serverURL: String?, toolsUseSignIn: Bool) -> Bool {
         guard candidate?.usesSavedAPIKey != true else { return false }
-        return candidate?.needsSignIn == true || (toolsUseSignIn && !isMCPServerSignedIn(serverURL: serverURL))
+        return candidate?.needsSignIn == true || (toolsUseSignIn && serverURL.map(upstreamOAuthStore.isSignedIn) != true)
     }
 
     /// When this server on another computer last listed its tools.

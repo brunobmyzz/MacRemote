@@ -521,6 +521,24 @@ struct RemoteMCPAppModelTests {
         #expect(shown().map(model.signInState(of:)) == .apiKeySaved)
     }
 
+    @Test("A server whose sign-in the Keychain won't open shows neither Signed In nor Sign-in Required")
+    func lockedSignInOnThePage() async throws {
+        let keychain = InMemoryKeychainSecretStore()
+        let context = try RemoteContext(signInKeychain: keychain)
+        defer { context.tearDown() }
+        let (model, url) = (context.model, context.service.url)
+        context.service.update { $0.signIn = .required }
+        try MCPUpstreamOAuthStore(keychain: keychain).save(context.service.signIn(expiresIn: 3600), for: url)
+        keychain.setLocked(true, account: MCPUpstreamOAuthStore.account(for: url))
+
+        let candidate = try await context.add()
+
+        #expect(!model.isMCPServerSignedIn(serverURL: url))
+        #expect(!model.needsSignIn(candidate, serverURL: url, toolsUseSignIn: true))
+        keychain.setLocked(false, account: MCPUpstreamOAuthStore.account(for: url))
+        #expect(model.isMCPServerSignedIn(serverURL: url))
+    }
+
     @Test("An empty secret keeps the saved one only for the same app")
     func savedSecretBelongsToItsApp() throws {
         let saved = MCPServerAccess.ownClient(.init(clientID: "app-1", clientSecret: "secret-1", scopes: ["read", "write"]))
@@ -691,11 +709,15 @@ private struct RemoteContext {
     let toolsURL: URL
     let suiteName: String
     let defaults: UserDefaults
-    let signIns = MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore())
+    let signIns: MCPUpstreamOAuthStore
     let access: MCPServerAccessStore
     let model: AppModel
 
-    init(accessKeychain: InMemoryKeychainSecretStore = InMemoryKeychainSecretStore()) throws {
+    init(
+        accessKeychain: InMemoryKeychainSecretStore = InMemoryKeychainSecretStore(),
+        signInKeychain: InMemoryKeychainSecretStore = InMemoryKeychainSecretStore()
+    ) throws {
+        signIns = MCPUpstreamOAuthStore(keychain: signInKeychain)
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         home = root.appendingPathComponent("home", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)

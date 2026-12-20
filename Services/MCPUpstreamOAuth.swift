@@ -259,11 +259,13 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
 
     func remove(for serverURL: String) {
         let account = Self.account(for: serverURL)
-        delete(for: serverURL)
-        lock.lock()
-        cache[account] = nil
-        knownAbsent.insert(account)
-        lock.unlock()
+        // One step, so a renewal that ends meanwhile doesn't save its token
+        // after the old one was deleted.
+        lock.withLock {
+            delete(for: serverURL)
+            cache[account] = nil
+            knownAbsent.insert(account)
+        }
     }
 
     /// Removes a sign-in the server refused, unless the owner has signed in

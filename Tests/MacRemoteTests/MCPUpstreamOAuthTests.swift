@@ -619,6 +619,27 @@ struct MCPUpstreamOAuthTests {
         #expect(!MCPUpstreamOAuthStore(keychain: keychain).isSignedIn("https://oauth-mcp.test/"))
     }
 
+    /// Otherwise the server is signed in again at the next launch.
+    @Test func aRenewalThatEndsDuringASignOutSavesNothing() throws {
+        let keychain = HookedKeychain()
+        let store = MCPUpstreamOAuthStore(keychain: keychain)
+        let saved = Self.credential(token: "token-1", refreshToken: "refresh-1")
+        let renewed = Self.credential(token: "token-2", refreshToken: "refresh-2")
+        try store.save(saved, for: Self.loopbackURL)
+        let renewal = DispatchGroup()
+        keychain.afterDelete = {
+            DispatchQueue.global().async(group: renewal) {
+                _ = try? store.replace(saved, with: renewed, for: Self.loopbackURL)
+            }
+            _ = renewal.wait(timeout: .now() + 0.2)
+        }
+
+        store.remove(for: Self.loopbackURL)
+        renewal.wait()
+
+        #expect(!MCPUpstreamOAuthStore(keychain: keychain).isSignedIn(Self.loopbackURL))
+    }
+
     /// They also left out the query, so two servers on this Mac shared a
     /// sign-in. Now removing one must not end the other's.
     @Test func anAddressWithAQueryNeverUsesAnotherServersSignIn() throws {
@@ -1026,6 +1047,22 @@ private final class LockedBox<Value>: @unchecked Sendable {
 
     func update<Result>(_ change: (inout Value) -> Result) -> Result {
         lock.withLock { change(&stored) }
+    }
+}
+
+/// A Keychain that runs `afterDelete` once, before a delete returns.
+private final class HookedKeychain: KeychainSecretStoring, @unchecked Sendable {
+    private let inner = InMemoryKeychainSecretStore()
+    var afterDelete: (() -> Void)?
+
+    func read(account: String, interactive: Bool) throws -> String { try inner.read(account: account, interactive: interactive) }
+    func write(_ secret: String, account: String) throws { try inner.write(secret, account: account) }
+    func canUpdate(account: String) -> Bool { true }
+    func delete(account: String) {
+        inner.delete(account: account)
+        let hook = afterDelete
+        afterDelete = nil
+        hook?()
     }
 }
 

@@ -1538,8 +1538,9 @@ itself, the way Codex and Claude Code do.
   Either one forgets a sign-in the server refuses to renew, so the
   Tools page asks for a new one. A refresh throws `keychainLocked` before it
   asks the server when the result could not be saved. `accessToken(for:)` throws
-  it too when the Keychain won't open a saved sign-in, which counts as signed in
-  (`isSignedIn`). `prepareForConfirmedQuit` waits for one in progress
+  it too when the Keychain won't open a saved sign-in, which the store counts as
+  signed in (`isSignedIn`) and the page shows as neither Signed In nor Sign-in
+  Required. `prepareForConfirmedQuit` waits for one in progress
   (`MCPUpstreamOAuthStore.waitForRefreshes`). `signOut` forgets it at once, then revokes when the
   server offers `revocation_endpoint`; tokens from a renewal that ends after it
   are revoked too. Each sign-in request has a 30-second deadline and a 1 MiB

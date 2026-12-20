@@ -1078,6 +1078,8 @@ Invariants:
   made again while that request was on its way is used instead, untouched. A
   sign-in made while the old one is being renewed gets its own renewal, so a
   refusal of the old one can't end it.
+- Signing out and saving a renewal never overlap, so a renewal that ends during
+  a sign-out saves nothing and its new tokens are revoked.
 - Nothing is renewed while the Keychain is locked, because the new token could
   not be saved and the server may already have ended the old one. A quit waits
   up to five seconds for a renewal in progress, for the same reason.
