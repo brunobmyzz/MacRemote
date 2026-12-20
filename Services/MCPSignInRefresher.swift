@@ -55,19 +55,18 @@ struct MCPSignInRefresher: Sendable {
         guard let signIn = store.credential(for: server.url),
               signIn.refreshToken?.isEmpty == false,
               let expiresAt = signIn.expiresAt,
-              expiresAt.timeIntervalSince(now()) < Self.renewalWindow,
-              store.isUnlocked(for: server.url) else {
+              expiresAt.timeIntervalSince(now()) < Self.renewalWindow else {
             return
         }
         do {
-            _ = try await client.refresh(serverURL: server.url)
+            _ = try await client.refresh(signIn, serverURL: server.url)
         } catch MCPUpstreamOAuthError.tokenExchangeFailed, MCPUpstreamOAuthError.insecureEndpoint {
             if store.remove(signIn, for: server.url) {
                 await onRefusal(server)
             }
         } catch {
-            // Offline, or the server is in trouble. The sign-in is still good,
-            // and the next look tries again.
+            // Offline, the server is in trouble, or the Keychain is locked. The
+            // sign-in is still good, and the next look tries again.
         }
     }
 }

@@ -512,7 +512,11 @@ struct LocalMCPScanner: Sendable {
             // follows the tool-call rule: one refresh and one more try, and
             // it is forgotten only when it cannot be refreshed.
             if candidate.usesUpstreamOAuth {
-                try await oauth.refreshRejectedSignIn(serverURL: url, serverName: candidate.displayName)
+                try await oauth.refreshRejectedSignIn(
+                    sentAs: baseHeaders[MCPBridgeHeader.upstreamOAuthAuthorization.name],
+                    serverURL: url,
+                    serverName: candidate.displayName
+                )
                 var retryHeaders = try await resolvedHeaders(for: candidate)
                 retryHeaders["Content-Type"] = "application/json"
                 retryHeaders["Accept"] = "application/json, text/event-stream"

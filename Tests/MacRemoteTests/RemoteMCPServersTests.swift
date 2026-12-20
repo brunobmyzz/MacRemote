@@ -132,6 +132,38 @@ struct RemoteMCPServersTests {
 
     // MARK: What a server's answer means
 
+    /// The service refuses a token that was replaced while the request was on
+    /// its way, by a renewal or a new sign-in. It may also refuse a second use
+    /// of the refresh token.
+    @Test("A refused token costs nothing when a newer sign-in has taken its place", arguments: ["call", "scan"], ["refresh-1", nil])
+    func refusalOfAReplacedToken(place: String, refreshToken: String?) async throws {
+        let signIns = MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore())
+        let server = try MockMCPServer { request in
+            if request.path == "/token" { return .init(status: 400, body: #"{"error":"invalid_grant"}"#) }
+            guard request.headers["authorization"] != "Bearer token-2" else { return nil }
+            let origin = "http://\(request.headers["host"] ?? "")"
+            var newer = MCPUpstreamOAuthCredential.mock(tokenEndpoint: "\(origin)/token")
+            newer.accessToken = "token-2"
+            newer.refreshToken = refreshToken
+            try? signIns.save(newer, for: "\(origin)/mcp")
+            return .init(status: 401)
+        }
+        var older = MCPUpstreamOAuthCredential.mock(tokenEndpoint: server.url.replacing("/mcp", with: "/token"))
+        older.refreshToken = refreshToken
+        try signIns.save(older, for: server.url)
+
+        if place == "call" {
+            let tool = bridgedTool(at: server.url, headers: [.upstreamOAuthAuthorization])
+            #expect(try await makeBridge(signIns: signIns).call(tool: tool, parameters: [:]).succeeded)
+        } else {
+            let found = candidate(at: server.url).signedInWithMacRemote()
+            #expect(try await makeScanner(signIns: signIns).probe(candidate: found).tools.count == 1)
+        }
+
+        #expect(signIns.credential(for: server.url)?.accessToken == "token-2")
+        #expect(!server.requests.contains { $0.path == "/token" })
+    }
+
     @Test("A server that lists its tools to anyone but wants a sign-in for a call is reported as needing one")
     func callThatNeedsASignIn() async throws {
         let server = try MockMCPServer(offersSignIn: true) { request in
@@ -368,12 +400,13 @@ struct RemoteMCPServersTests {
 
     private func makeScanner(
         home: URL = FileManager.default.temporaryDirectory,
+        signIns: MCPUpstreamOAuthStore = MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore()),
         access: MCPServerAccessStore = MCPServerAccessStore(keychain: InMemoryKeychainSecretStore())
     ) -> LocalMCPScanner {
         LocalMCPScanner(
             homeDirectory: home,
             executablePath: { _ in nil },
-            oauthStore: MCPUpstreamOAuthStore(keychain: InMemoryKeychainSecretStore()),
+            oauthStore: signIns,
             accessStore: access
         )
     }

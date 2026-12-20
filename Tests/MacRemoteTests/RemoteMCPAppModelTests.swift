@@ -495,6 +495,32 @@ struct RemoteMCPAppModelTests {
         #expect(context.toolIDs == ["notes_create", "notes_search"])
     }
 
+    @Test("A server switched to a key it refuses shows that, and never asks for the old sign-in")
+    func refusedKeyAfterASignIn() async throws {
+        let context = try RemoteContext()
+        defer { context.tearDown() }
+        let model = context.model
+        context.service.update { $0.signIn = .required }
+        let candidate = try await context.add()
+        try await context.signIn(to: candidate)
+        var options = MCPServerSignInOptions()
+        options.method = .apiKey
+        options.apiKey = "wrong"
+        context.service.update { $0.key = (header: "authorization", value: "Bearer right") }
+
+        #expect(model.changeMCPServerSignInOptions(candidateID: candidate.id, to: options) == nil)
+        func shown() -> LocalMCPServerCandidate? { model.localMCPScanState.candidate(id: candidate.id) }
+        #expect(await eventually { shown()?.probeError != nil })
+        // An app calls a tool that was imported with the sign-in.
+        let tool = try #require(model.tool(id: "notes_search"))
+        model.noteSignInRequired(by: tool)
+
+        #expect(tool.mcpBridge?.headers == [.upstreamOAuthAuthorization])
+        #expect(!model.needsSignIn(shown(), serverURL: context.service.url, toolsUseSignIn: true))
+        #expect(shown()?.probeError == "Notes refused the saved API key. Update it in Sign-In Options…")
+        #expect(shown().map(model.signInState(of:)) == .apiKeySaved)
+    }
+
     @Test("An empty secret keeps the saved one only for the same app")
     func savedSecretBelongsToItsApp() throws {
         let saved = MCPServerAccess.ownClient(.init(clientID: "app-1", clientSecret: "secret-1", scopes: ["read", "write"]))
@@ -587,6 +613,25 @@ struct RemoteMCPAppModelTests {
             try await Task.sleep(for: .milliseconds(300))
             #expect(!renewed())
         }
+    }
+
+    /// The service has ended the old tokens by the time it answers.
+    @Test("Quitting waits for a renewal on its way, so its new tokens are saved")
+    func quittingDuringARenewal() async throws {
+        let context = try RemoteContext()
+        defer { context.tearDown() }
+        context.service.update { $0.signIn = .required }
+        try context.signIns.save(context.service.signIn(expiresIn: 60), for: context.service.url)
+        _ = try await context.add()
+        context.service.update { $0.tokenDelay = 0.5 }
+        context.model.startKeepingSignInsFresh()
+        #expect(await eventually { context.service.requests.contains { $0.path == "/token" } })
+        #expect(context.signIns.credential(for: context.service.url)?.refreshToken == "refresh-1")
+
+        context.model.prepareForConfirmedQuit()
+
+        #expect(context.signIns.credential(for: context.service.url)?.refreshToken == "refresh-2")
+        #expect(context.model.signInRefresherTask?.isCancelled == true)
     }
 
     @Test("A refused renewal shows Sign-in Required and logs one line")
@@ -755,6 +800,7 @@ private final class RemoteService: @unchecked Sendable {
         var declaresSkills = false
         var holdsToolList = false
         var isOffline = false
+        var tokenDelay: TimeInterval = 0
         /// The newest tokens end in this number.
         var issued = 0
     }
@@ -830,6 +876,10 @@ private final class RemoteService: @unchecked Sendable {
         let action: (@Sendable () -> Void)? = lock.withLock {
             received.append(request)
             if state.isOffline { return { reply(nil) } }
+            if request.path == "/token", state.tokenDelay > 0 {
+                let delay = state.tokenDelay
+                return { DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: answer) }
+            }
             guard state.holdsToolList, request.rpc["method"] as? String == "tools/list" else { return answer }
             held.append(answer)
             return nil

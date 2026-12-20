@@ -781,14 +781,13 @@ struct ToolsView: View {
         if let candidate, appModel.localMCPCheckingServerID == candidate.id {
             return MCPServerStatus(kind: .checking, detail: nil)
         }
-        let signedIn = appModel.isMCPServerSignedIn(serverURL: server.serverURL)
-        if candidate?.needsSignIn == true || (server.usesUpstreamOAuth && !signedIn) {
+        if appModel.needsSignIn(candidate, serverURL: server.serverURL, toolsUseSignIn: server.usesUpstreamOAuth) {
             return MCPServerStatus(kind: .needsSignIn, detail: Self.signInDetail)
         }
         if let error = candidate?.probeError {
             return MCPServerStatus(kind: .checkFailed, detail: "Check failed: \(error)")
         }
-        if signedIn {
+        if appModel.isMCPServerSignedIn(serverURL: server.serverURL) {
             return MCPServerStatus(kind: .signedIn, detail: nil)
         }
         return MCPServerStatus(kind: .unknown, detail: nil)

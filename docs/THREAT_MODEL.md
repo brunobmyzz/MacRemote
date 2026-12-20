@@ -1100,8 +1100,8 @@ Medium:
 - a cancelled approval or execution-slot wait continuing to execute, or a
   request staying approvable after its app disconnected or its wait expired;
 - a quiet tool check removing tools or their sharing, or a renewal opening a
-  browser, ending a sign-in because the server was only unreachable, or running
-  after the owner turned it off;
+  browser, ending a sign-in because the server was only unreachable or refused
+  an older one, or running after the owner turned it off;
 - an upstream task id reaching an app, or an upstream task left running after
   MacRemote's call ended;
 - a bridged server's question approving anything, appearing in the Approval

@@ -1073,8 +1073,13 @@ Invariants:
   another origin is ignored.
 - Callers that find the same expired token share one refresh, so a refresh
   token is never presented twice. `MCPSignInRefresher`, which renews sign-ins
-  before they expire, goes through the same one and never opens a browser. It
-  waits while the Keychain is locked, because it could not save the new token.
+  before they expire, goes through the same one and never opens a browser.
+- A refused token renews or ends only the sign-in it came from. One renewed or
+  made again while that request was on its way is used instead, untouched.
+- Nothing is renewed while the Keychain is locked, because the new token could
+  not be saved and the server may already have ended the old one. A tool call
+  that needs it fails and says to unlock the Mac. A quit waits up to five
+  seconds for a renewal in progress, for the same reason.
 - The refresher looks at launch and every 30 minutes, at each server MacRemote
   lists, on this Mac or elsewhere, that has a sign-in with a refresh token and
   an expiry. It renews one that has expired or will within 35 minutes. A server

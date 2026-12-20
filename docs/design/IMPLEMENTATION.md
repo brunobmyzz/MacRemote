@@ -1533,8 +1533,13 @@ itself, the way Codex and Claude Code do.
   one server share one exchange (`MCPUpstreamOAuthStore.refreshOnce`);
   `accessToken(for:)` refreshes an expired token; `refreshRejectedSignIn`
   handles a 401 to a stored sign-in for both the bridge and the scanner (one
-  refresh). Either one forgets a sign-in the server refuses to renew, so the
-  Tools page asks for a new one. `signOut` forgets it at once, then revokes when the
+  refresh). It takes the header that was refused, and `refresh` the sign-in to
+  renew: when the store holds another one by then, that one is used as it is.
+  Either one forgets a sign-in the server refuses to renew, so the
+  Tools page asks for a new one. A refresh throws `keychainLocked` before it
+  asks the server when the result could not be saved, and
+  `prepareForConfirmedQuit` waits for one in progress
+  (`MCPUpstreamOAuthStore.waitForRefreshes`). `signOut` forgets it at once, then revokes when the
   server offers `revocation_endpoint`; tokens from a renewal that ends after it
   are revoked too. Each sign-in request has a 30-second deadline and a 1 MiB
   response limit.
@@ -1613,7 +1618,9 @@ Decision D103. The services and models:
   `LocalMCPProbeResult.skillsReadFailed` tells a failed skills read from a
   server without skills.
 - Sign-in required: a call that gets a 401 from a server it sent no sign-in to
-  ends with `ToolExecutionOutcome.needsSignIn`.
+  ends with `ToolExecutionOutcome.needsSignIn`. `AppModel.needsSignIn` decides
+  for the server's page; a server with a saved key never asks for a sign-in,
+  also while its tools still name the one they were imported with.
 - Keeping sign-ins fresh: `Services/MCPSignInRefresher.swift` looks at launch
   and every 30 minutes, and renews what has expired or will within 35 minutes.
 - Descriptions: `LocalMCPServer.servedSummary(of:)` serves a bridged tool's

@@ -113,8 +113,9 @@ struct MCPBridgeHeader: Codable, Hashable, Sendable {
     /// The `Authorization` header of a server MacRemote signed in to itself.
     static let upstreamOAuthAuthorization = MCPBridgeHeader(
         name: "Authorization",
-        valueSource: MCPBridgeHeaderValueSource(kind: .oauth, prefix: "Bearer ")
+        valueSource: MCPBridgeHeaderValueSource(kind: .oauth, prefix: upstreamOAuthPrefix)
     )
+    static let upstreamOAuthPrefix = "Bearer "
 
     var isUpstreamOAuth: Bool { valueSource?.kind == .oauth }
 

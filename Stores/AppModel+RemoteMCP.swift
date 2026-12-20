@@ -32,6 +32,14 @@ extension AppModel {
         )
     }
 
+    /// True when the owner has to sign in before an imported server's tools
+    /// work. Never for a server with a saved key: until the key works, its
+    /// tools still name the sign-in they were imported with.
+    func needsSignIn(_ candidate: LocalMCPServerCandidate?, serverURL: String?, toolsUseSignIn: Bool) -> Bool {
+        guard candidate?.usesSavedAPIKey != true else { return false }
+        return candidate?.needsSignIn == true || (toolsUseSignIn && !isMCPServerSignedIn(serverURL: serverURL))
+    }
+
     /// When this server on another computer last listed its tools.
     func lastToolCheck(of candidate: LocalMCPServerCandidate) -> Date? {
         candidate.url.flatMap { remoteToolCheckDates[Self.toolCheckKey(for: $0)] }
@@ -277,11 +285,13 @@ extension AppModel {
     // MARK: Sign-ins
 
     /// A tool call was refused for want of a sign-in, so the server's page
-    /// offers one. Some servers list their tools without asking for it.
+    /// offers one. Some servers list their tools without asking for it. One
+    /// with a saved key needs that key to work, not a sign-in.
     func noteSignInRequired(by tool: ToolDefinition) {
         let family = ImportedMCPFamilies(tools: [tool])
         guard let candidate = localMCPScanState.candidates.first(where: { family.family(of: $0) != nil }),
-              !candidate.needsSignIn, let url = candidate.url, !upstreamOAuthStore.isSignedIn(url) else {
+              !candidate.needsSignIn, !candidate.usesSavedAPIKey,
+              let url = candidate.url, !upstreamOAuthStore.isSignedIn(url) else {
             return
         }
         markMCPServerSignInRequired(

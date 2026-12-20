@@ -136,6 +136,7 @@ actor MCPHTTPBridgeClient {
             }
             if bridge.headers.contains(where: \.isUpstreamOAuth) {
                 try await oauth.refreshRejectedSignIn(
+                    sentAs: resolvedBaseHeaders[MCPBridgeHeader.upstreamOAuthAuthorization.name],
                     serverURL: bridge.serverURL,
                     serverName: bridge.serverName
                 )

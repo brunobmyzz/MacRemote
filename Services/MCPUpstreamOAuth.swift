@@ -19,6 +19,8 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
     case stateMismatch
     case tokenExchangeFailed(String)
     case serverUnavailable(String)
+    /// A renewed sign-in could not be saved, so none was asked for.
+    case keychainLocked
     case timedOut(serverName: String)
     case cancelled
     case listenerFailed(String)
@@ -47,6 +49,8 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
             "The server didn't finish the sign-in: \(detail)"
         case .serverUnavailable(let detail):
             "The server couldn't answer the sign-in right now: \(detail) Try again later."
+        case .keychainLocked:
+            "MacRemote can't save a renewed sign-in in your Keychain right now. Unlock this Mac, then try again."
         case .timedOut(let name):
             "The sign-in timed out. Try again and approve the request in \(name)."
         case .cancelled:
@@ -124,6 +128,8 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
     private var cache: [String: MCPUpstreamOAuthCredential] = [:]
     private var knownAbsent: Set<String> = []
     private var refreshes: [String: Task<MCPUpstreamOAuthCredential?, any Error>] = [:]
+    /// Entered once for each of `refreshes`, so a quit can wait for them.
+    private let refreshesInProgress = DispatchGroup()
 
     init(keychain: any KeychainSecretStoring) {
         self.keychain = keychain
@@ -297,14 +303,25 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
             if let running = refreshes[account] {
                 return running
             }
+            refreshesInProgress.enter()
             let started = Task {
-                defer { self.lock.withLock { self.refreshes[account] = nil } }
+                defer {
+                    self.lock.withLock { self.refreshes[account] = nil }
+                    self.refreshesInProgress.leave()
+                }
                 return try await refresh()
             }
             refreshes[account] = started
             return started
         }
         return try await running.value
+    }
+
+    /// Blocks until every refresh in progress has saved its result, for at
+    /// most `seconds`. For a quit: the server may already have replaced the
+    /// refresh token, and the new one would be lost with the app.
+    func waitForRefreshes(atMost seconds: TimeInterval) {
+        _ = refreshesInProgress.wait(timeout: .now() + seconds)
     }
 }
 
@@ -706,19 +723,33 @@ struct MCPUpstreamOAuthClient: Sendable {
         return credential
     }
 
-    /// Exchanges the refresh token when the server issued one. Returns nil when
-    /// there is nothing to refresh with; throws when the server refused.
-    /// Callers that overlap for one server share a single exchange.
-    func refresh(serverURL: String) async throws -> MCPUpstreamOAuthCredential? {
+    /// Renews `current`, the sign-in the caller found expired, refused, or due,
+    /// when the server issued a refresh token. Returns the sign-in to use now:
+    /// the stored one when another has taken its place since, and nil when
+    /// there is nothing to renew with. Throws when the server refused. Callers
+    /// that overlap for one server share a single exchange.
+    func refresh(
+        _ current: MCPUpstreamOAuthCredential,
+        serverURL: String
+    ) async throws -> MCPUpstreamOAuthCredential? {
         try await store.refreshOnce(for: serverURL) {
-            try await exchangeRefreshToken(serverURL: serverURL)
+            try await exchangeRefreshToken(of: current, serverURL: serverURL)
         }
     }
 
-    private func exchangeRefreshToken(serverURL: String) async throws -> MCPUpstreamOAuthCredential? {
-        guard let current = store.credential(for: serverURL),
-              let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
+    private func exchangeRefreshToken(
+        of current: MCPUpstreamOAuthCredential,
+        serverURL: String
+    ) async throws -> MCPUpstreamOAuthCredential? {
+        // Read here, where no other refresh of this server can be running: a
+        // caller may have looked just before one ended.
+        let stored = store.credential(for: serverURL)
+        guard stored == current else { return stored }
+        guard let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
             return nil
+        }
+        guard store.isUnlocked(for: serverURL) else {
+            throw MCPUpstreamOAuthError.keychainLocked
         }
         let registration = Registration(current)
         var fields = [
@@ -769,7 +800,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         guard let credential = store.credential(for: serverURL) else { return nil }
         guard credential.isExpired() else { return credential.accessToken }
         do {
-            if let renewed = try await refresh(serverURL: serverURL) {
+            if let renewed = try await refresh(credential, serverURL: serverURL) {
                 return renewed.accessToken
             }
         } catch MCPUpstreamOAuthError.tokenExchangeFailed, MCPUpstreamOAuthError.insecureEndpoint {
@@ -784,23 +815,33 @@ struct MCPUpstreamOAuthClient: Sendable {
         store.isSignedIn(serverURL)
     }
 
-    /// The server refused the stored sign-in: one refresh attempt, shared by
-    /// tool calls and scans. Returns when a fresh token is stored, so the
-    /// caller tries once more. The sign-in is forgotten, so the Tools page
-    /// asks for a new one instead of every call failing with a bare 401,
-    /// only when a refresh cannot work later either: there is no refresh
+    /// The server refused a request that carried `authorization`: one refresh
+    /// attempt, shared by tool calls and scans. Returns when a fresh token is
+    /// stored, so the caller tries once more. The sign-in is forgotten, so the
+    /// Tools page asks for a new one instead of every call failing with a bare
+    /// 401, only when a refresh cannot work later either: there is no refresh
     /// token, or the server refused it. A refresh that failed because the
     /// network or the server did throws and leaves the sign-in alone.
-    func refreshRejectedSignIn(serverURL: String, serverName: String) async throws {
-        let refused = store.credential(for: serverURL)
+    ///
+    /// The refusal says nothing about a sign-in that was renewed or made again
+    /// while that request was on its way. That one is not touched.
+    func refreshRejectedSignIn(
+        sentAs authorization: String?,
+        serverURL: String,
+        serverName: String
+    ) async throws {
+        guard let refused = store.credential(for: serverURL) else {
+            throw MCPUpstreamOAuthError.signInRequired(serverName: serverName)
+        }
+        guard authorization == MCPBridgeHeader.upstreamOAuthPrefix + refused.accessToken else { return }
         do {
-            if try await refresh(serverURL: serverURL) != nil {
+            if try await refresh(refused, serverURL: serverURL) != nil {
                 return
             }
         } catch MCPUpstreamOAuthError.tokenExchangeFailed, MCPUpstreamOAuthError.insecureEndpoint {
             // Fall through: this sign-in cannot be refreshed.
         }
-        if let refused, !store.remove(refused, for: serverURL), store.isSignedIn(serverURL) {
+        if !store.remove(refused, for: serverURL), store.isSignedIn(serverURL) {
             // The owner signed in again meanwhile: that is the one to use.
             return
         }

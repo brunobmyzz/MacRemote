@@ -50,7 +50,7 @@ struct MCPSignInRefresherTests {
         #expect((service.credential("/notes") == nil) == isRefusal)
     }
 
-    @Test("Off means off, and a locked Keychain waits: a new token could not be saved")
+    @Test("Off means off, and a locked Keychain waits, for a tool call too: a new token could not be saved")
     func sendsNothing() async throws {
         let service = try SignInService()
         try service.signIn("/notes", expiresIn: -60)
@@ -58,11 +58,29 @@ struct MCPSignInRefresherTests {
         await service.refresher(servers: ["/notes"], isEnabled: false).renewDueSignIns()
         service.keychain.setLocked(true, account: MCPUpstreamOAuthStore.account(for: service.url("/notes")))
         await service.refresher(servers: ["/notes"]).renewDueSignIns()
+        await #expect(throws: MCPUpstreamOAuthError.keychainLocked) {
+            try await service.client.accessToken(for: service.url("/notes"))
+        }
 
         #expect(service.renewals == 0)
         #expect(service.refused.value.isEmpty)
         service.keychain.setLocked(false, account: MCPUpstreamOAuthStore.account(for: service.url("/notes")))
-        #expect(service.credential("/notes") != nil)
+        #expect(try await service.client.accessToken(for: service.url("/notes")) == "token-notes-2")
+    }
+
+    /// A call that looked at the sign-in just before a renewal ended would
+    /// otherwise spend the refresh token that renewal got.
+    @Test("A sign-in that was renewed meanwhile is used, not renewed again")
+    func renewedMeanwhile() async throws {
+        let service = try SignInService()
+        try service.signIn("/notes", expiresIn: -60)
+        let expired = try #require(service.credential("/notes"))
+        await service.refresher(servers: ["/notes"]).renewDueSignIns()
+
+        let used = try await service.client.refresh(expired, serverURL: service.url("/notes"))
+
+        #expect(used?.accessToken == "token-notes-2")
+        #expect(service.renewals == 1)
     }
 
     /// The service would refuse the second use of a refresh token and end the

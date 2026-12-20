@@ -5504,12 +5504,15 @@ final class AppModel {
 
     /// The user confirmed "Stop sharing and quit": stop sharing deliberately so
     /// the next launch doesn't fire the interrupted-supervision crash warning.
-    /// Tailscale Serve gets a short, bounded wait to remove its address.
+    /// Tailscale Serve gets a short, bounded wait to remove its address, and
+    /// so does a sign-in being renewed, to save its new tokens.
     func prepareForConfirmedQuit() {
+        signInRefresherTask?.cancel()
         stopTunnel()
         tailnetGeneration += 1
         tailnetSharedPort = nil
         tailnetService.stopForQuit()
+        upstreamOAuthStore.waitForRefreshes(atMost: 5)
     }
 
     // MARK: - Menu bar status (spec §2.5)
