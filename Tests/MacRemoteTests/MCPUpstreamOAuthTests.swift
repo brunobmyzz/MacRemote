@@ -1029,12 +1029,14 @@ private final class LockedBox<Value>: @unchecked Sendable {
     }
 }
 
-/// A Keychain that still gives out its one item and refuses every write.
+/// A Keychain that gives out its one item and refuses every write, as one
+/// does that was locked just after the check.
 private struct ReadOnlyKeychain: KeychainSecretStoring {
     let item: String
 
     func read(account: String, interactive: Bool) throws -> String { item }
     func write(_ secret: String, account: String) throws { throw KeychainSecretStoreError.keychain(errSecInteractionNotAllowed) }
+    func canUpdate(account: String) -> Bool { true }
     func delete(account: String) {}
 }
 

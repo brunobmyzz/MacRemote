@@ -74,6 +74,17 @@ struct MCPSignInRefresherTests {
         #expect(try await service.client.accessToken(for: service.url("/notes")) == "token-notes-2")
     }
 
+    /// The owner signed in again over an item that another copy of MacRemote
+    /// had saved. This copy can save to it but never read it.
+    @Test("A sign-in that can be saved but not read back is renewed")
+    func savedByAnotherCopy() async throws {
+        let service = try SignInService()
+        service.keychain.setSavedByAnotherCopy(account: MCPUpstreamOAuthStore.account(for: service.url("/notes")))
+        try service.signIn("/notes", expiresIn: -60)
+
+        #expect(try await service.client.accessToken(for: service.url("/notes")) == "token-notes-2")
+    }
+
     /// A call that looked at the sign-in just before a renewal ended would
     /// otherwise spend the refresh token that renewal got.
     @Test("A sign-in that was renewed meanwhile is used, not renewed again")

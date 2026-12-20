@@ -113,6 +113,8 @@ private final class RefusingKeychain: KeychainSecretStoring, @unchecked Sendable
         try inner.write(secret, account: account)
     }
 
+    func canUpdate(account: String) -> Bool { !unavailable }
+
     func delete(account: String) {
         inner.delete(account: account)
     }

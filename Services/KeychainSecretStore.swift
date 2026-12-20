@@ -19,6 +19,11 @@ enum KeychainSecretStoreError: LocalizedError, Equatable {
 protocol KeychainSecretStoring: Sendable {
     func read(account: String, interactive: Bool) throws -> String
     func write(_ secret: String, account: String) throws
+    /// False while the Keychain would refuse to change this item, as it does
+    /// while it is locked. True when there is no such item. Never asks the
+    /// owner anything. A failed read doesn't say this: an item that another
+    /// copy of the app saved can't be read, but takes a new value.
+    func canUpdate(account: String) -> Bool
     func delete(account: String)
 }
 
@@ -122,6 +127,16 @@ struct KeychainSecretStore: KeychainSecretStoring, @unchecked Sendable {
         guard addStatus == errSecSuccess else {
             throw KeychainSecretStoreError.keychain(addStatus)
         }
+    }
+
+    func canUpdate(account: String) -> Bool {
+        // Sets what `write` sets and leaves the secret alone.
+        let update = [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        let query = baseQuery(account: account) as CFDictionary
+        let status = usesDataProtectionKeychain
+            ? SecItemUpdate(query, update as CFDictionary)
+            : legacyKeychainGate.withInteractionDisabled { SecItemUpdate(query, update as CFDictionary) }
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     func delete(account: String) {

@@ -1082,8 +1082,12 @@ Invariants:
   not be saved and the server may already have ended the old one. A quit waits
   up to five seconds for a renewal in progress, for the same reason.
 - A saved sign-in the Keychain won't open is never reported as missing. A tool
-  call or a check that needs it, or needs to renew one, fails and says to unlock
-  the Mac.
+  call or a check that needs it fails and says to unlock the Mac, or to sign in
+  again if that doesn't help: an item saved by a copy of MacRemote signed with
+  another certificate stays unreadable. Whether a renewal can be saved is asked
+  with a Keychain update that leaves the secret alone
+  (`KeychainSecretStoring.canUpdate`), because both cases fail a read the same
+  way.
 - The refresher looks at launch and every 30 minutes, at each server MacRemote
   lists, on this Mac or elsewhere, that has a sign-in with a refresh token and
   an expiry. It renews one that has expired or will within 35 minutes. A server

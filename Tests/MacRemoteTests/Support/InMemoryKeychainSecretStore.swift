@@ -9,14 +9,20 @@ final class InMemoryKeychainSecretStore: KeychainSecretStoring, @unchecked Senda
     private let lock = NSLock()
     private var secrets: [String: String] = [:]
     private var lockedAccounts: Set<String> = []
+    private var foreignAccounts: Set<String> = []
     private let writeError: KeychainSecretStoreError?
 
     init(writeError: KeychainSecretStoreError? = nil) {
         self.writeError = writeError
     }
 
-    /// Makes reads of one account fail the way a real item does after a
-    /// rebuild, when its access list no longer matches the app.
+    /// Makes one item as it would be after another copy of the app saved it,
+    /// signed with another certificate: it can't be read, but takes a new value.
+    func setSavedByAnotherCopy(account: String) {
+        lock.withLock { _ = foreignAccounts.insert(account) }
+    }
+
+    /// Refuses one item the way a locked Keychain does.
     func setLocked(_ isLocked: Bool, account: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -30,8 +36,8 @@ final class InMemoryKeychainSecretStore: KeychainSecretStoring, @unchecked Senda
     func read(account: String, interactive: Bool) throws -> String {
         lock.lock()
         defer { lock.unlock() }
-        if lockedAccounts.contains(account) {
-            throw KeychainSecretStoreError.keychain(errSecInteractionNotAllowed)
+        if lockedAccounts.contains(account) || foreignAccounts.contains(account) {
+            throw KeychainSecretStoreError.keychain(errSecAuthFailed)
         }
         guard let secret = secrets[account] else {
             throw KeychainSecretStoreError.keychain(errSecItemNotFound)
@@ -43,7 +49,12 @@ final class InMemoryKeychainSecretStore: KeychainSecretStoring, @unchecked Senda
         if let writeError { throw writeError }
         lock.lock()
         defer { lock.unlock() }
+        if lockedAccounts.contains(account) { throw KeychainSecretStoreError.keychain(errSecAuthFailed) }
         secrets[account] = secret
+    }
+
+    func canUpdate(account: String) -> Bool {
+        lock.withLock { !lockedAccounts.contains(account) }
     }
 
     func delete(account: String) {

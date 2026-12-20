@@ -51,7 +51,7 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
         case .serverUnavailable(let detail):
             "The server couldn't answer the sign-in right now: \(detail) Try again later."
         case .keychainLocked:
-            "MacRemote can't use this server's sign-in in your Keychain right now. Unlock this Mac, then try again."
+            "MacRemote can't use this server's sign-in in your Keychain right now. Unlock this Mac, then try again. If that doesn't help, sign in again in MacRemote › Tools."
         case .timedOut(let name):
             "The sign-in timed out. Try again and approve the request in \(name)."
         case .cancelled:
@@ -239,18 +239,12 @@ final class MCPUpstreamOAuthStore: @unchecked Sendable {
             || !lock.withLock { knownAbsent.contains(Self.account(for: serverURL)) }
     }
 
-    /// True while the Keychain won't open the saved sign-in. A token renewed
-    /// then could not be saved, and the server may already have ended the old
-    /// one.
-    func isLocked(for serverURL: String) -> Bool {
-        do {
-            _ = try savedItem(for: serverURL)
-            return false
-        } catch KeychainSecretStoreError.keychain(errSecItemNotFound) {
-            return false
-        } catch {
-            return true
-        }
+    /// False while the Keychain is locked. A token renewed then could not be
+    /// saved, and the server may already have ended the old one.
+    func canSaveRenewal(for serverURL: String) -> Bool {
+        [Self.account(for: serverURL), Self.formerAccount(for: serverURL)]
+            .compactMap(\.self)
+            .allSatisfy(keychain.canUpdate)
     }
 
     func save(_ credential: MCPUpstreamOAuthCredential, for serverURL: String) throws {
@@ -365,6 +359,8 @@ final class InMemoryKeychainSecretStore: KeychainSecretStoring, @unchecked Senda
         secrets[account] = secret
         lock.unlock()
     }
+
+    func canUpdate(account: String) -> Bool { true }
 
     func delete(account: String) {
         lock.lock()
@@ -767,7 +763,7 @@ struct MCPUpstreamOAuthClient: Sendable {
         guard let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
             return nil
         }
-        if store.isLocked(for: serverURL) {
+        guard store.canSaveRenewal(for: serverURL) else {
             throw MCPUpstreamOAuthError.keychainLocked
         }
         let registration = Registration(current)
