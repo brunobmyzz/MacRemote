@@ -306,9 +306,11 @@ struct AddedMCPServers: Sendable {
 
     /// The host and port an address connects to. This Mac's names are one host.
     private static func listener(at address: String) -> String? {
-        guard let components = URLComponents(string: address), let host = components.host?.lowercased() else {
+        guard let components = URLComponents(string: address), var host = components.host?.lowercased() else {
             return nil
         }
+        // "name." is the same host as "name".
+        if host.hasSuffix(".") { host.removeLast() }
         let port = components.port ?? (components.scheme?.lowercased() == "https" ? 443 : 80)
         return "\(LocalMCPScanner.isLoopbackMCPURL(address) ? "localhost" : host):\(port)"
     }

@@ -693,6 +693,12 @@ extension MCPUpstreamOAuthTests {
 
         #expect(context.signIns.credential(for: context.service.url)?.clientID == "own-app")
         #expect(context.service.approvals.first?.contains("scope=notes.read") == true)
+        // The app now keeps to the service it signed in at.
+        guard case .ownClient(let kept)? = try context.access.access(for: context.service.url) else {
+            Issue.record("the owner's app is gone")
+            return
+        }
+        #expect(kept.signInService == MCPUpstreamOAuthOwnClient.signInService(of: context.service.url))
         #expect(context.toolIDs == ["notes_create", "notes_search"])
     }
 }

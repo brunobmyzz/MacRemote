@@ -285,7 +285,12 @@ in
   MacRemote's files, Activity, or an approval. MacRemote has no server of its
   own to send them to.
 - An API key goes only to the address it was entered for. A sign-in goes only
-  to its server and to the sign-in service that server names.
+  to its server and to the sign-in service that server names. An app you
+  registered yourself goes only to the sign-in service it first signed in at:
+  if the server later names another, MacRemote sends it nothing and asks you
+  to save the app again in Sign-In Options….
+- A server on the internet can't send MacRemote's sign-in requests to a device
+  on your own network or tailnet.
 - MacRemote never gives a connected app a key or a token. When a server repeats
   one in a reply, MacRemote replaces that copy with `[hidden]`.
 - The address itself is saved as plain text in files that only the owner's

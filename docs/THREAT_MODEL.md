@@ -147,8 +147,12 @@ client of an MCP server, such as Paste on this Mac or Notion on the internet.
 The risks are a hostile server steering MacRemote to an authorization page of
 its choice, a reply forged on the loopback listener, and token exposure.
 MacRemote refuses sign-in endpoints that are neither HTTPS nor on this Mac,
-binds the reply listener to `127.0.0.1` for one attempt only, on a system-chosen
-port (a fixed one for an app the owner registered), ties the reply to a random
+and, for a server on the internet, endpoints on the owner's own network or
+tailnet. It keeps the owner's own app to the sign-in service of its first
+sign-in, and its own sign-in never sends a code to the listener an upstream
+sign-in is waiting on. It binds the reply listener to `127.0.0.1` for one
+attempt only, on a system-chosen port (a fixed one for an app the owner
+registered), ties the reply to a random
 `state`, exchanges the code with a PKCE verifier and the `resource` indicator,
 and stores the result in the Keychain rather than in the tool registry, logs, or
 fingerprints. A server that answers 401 can only make MacRemote read the sign-in

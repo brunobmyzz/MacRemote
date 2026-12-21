@@ -544,6 +544,15 @@ final class OAuthCoordinator: @unchecked Sendable {
         guard let redirectURI = queryItems["redirect_uri"], !redirectURI.isEmpty else {
             throw OAuthError.invalidRequest("Missing redirect_uri.")
         }
+        // The address where MacRemote waits for another service's sign-in
+        // reply. A code sent there would be passed on to that service.
+        if let components = URLComponents(string: redirectURI),
+           components.scheme?.lowercased() == "http",
+           Self.isLoopbackHost(components.host),
+           let port = components.port,
+           MCPUpstreamOAuthRedirectListener.isWaiting(onPort: port) {
+            throw OAuthError.invalidRequest("redirect_uri is where MacRemote waits for another sign-in.")
+        }
         guard let codeChallenge = queryItems["code_challenge"], !codeChallenge.isEmpty else {
             throw OAuthError.invalidRequest("Missing code_challenge.")
         }

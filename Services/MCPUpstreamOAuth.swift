@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Network
+import os
 
 // MARK: - Errors
 
@@ -25,6 +26,9 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
     case timedOut(serverName: String)
     case cancelled
     case listenerFailed(String)
+    /// The server now names another sign-in service than the one the
+    /// owner's app signed in at. Nothing was sent to it.
+    case signInServiceChanged(serverName: String, was: String, now: String)
 
     var errorDescription: String? {
         switch self {
@@ -33,9 +37,15 @@ enum MCPUpstreamOAuthError: LocalizedError, Equatable {
         case .notSupported(let name):
             "\(name) doesn't offer a sign-in MacRemote can use."
         case .insecureEndpoint(let endpoint):
-            LocalMCPScanner.isLoopbackMCPURL(endpoint)
-                ? "Sign-in refused: the server sent MacRemote to \(endpoint), an address on this Mac."
-                : "Sign-in refused: \(endpoint) isn't an HTTPS address."
+            if LocalMCPScanner.isLoopbackMCPURL(endpoint) {
+                "Sign-in refused: the server sent MacRemote to \(endpoint), an address on this Mac."
+            } else if LocalMCPScanner.isPrivateNetworkURL(endpoint) {
+                "Sign-in refused: the server sent MacRemote to \(endpoint), an address on your own network."
+            } else {
+                "Sign-in refused: \(endpoint) isn't an HTTPS address."
+            }
+        case .signInServiceChanged(let name, let was, let now):
+            "\(name) now sends your app to sign in at \(now), not at \(was) as before, so MacRemote sent it nothing. If you moved your app there, save it again in Sign-In Options…, then sign in."
         case .invalidMetadata(let detail):
             "MacRemote can't use this server's sign-in. Technical detail: \(detail)"
         case .registrationFailed(let detail):
@@ -89,6 +99,26 @@ struct MCPUpstreamOAuthOwnClient: Codable, Equatable, Sendable {
     var clientSecret: String?
     /// The permissions to ask for. Nil asks for what the server lists.
     var scopes: [String]?
+    /// Where this app first signed in: the origin of that token endpoint.
+    /// Set after the first sign-in and cleared whenever the owner saves
+    /// Sign-In Options. The MCP server names the sign-in service each time,
+    /// so without it a server could send the app's secret and codes to a
+    /// host of its choosing.
+    var signInService: String? = nil
+
+    /// The origin `signInService` compares: scheme, host, and a port that
+    /// isn't the default, in one spelling.
+    static func signInService(of endpoint: String) -> String? {
+        guard let components = URLComponents(string: endpoint),
+              let scheme = components.scheme?.lowercased(),
+              var host = components.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        if host.hasSuffix(".") { host.removeLast() }
+        let defaultPort = scheme == "https" ? 443 : 80
+        let port = components.port.flatMap { $0 == defaultPort ? nil : $0 }
+        return "\(scheme)://\(host)\(port.map { ":\($0)" } ?? "")"
+    }
 }
 
 /// What MacRemote keeps after signing in to one upstream server: the client it
@@ -475,7 +505,8 @@ struct MCPUpstreamOAuthClient: Sendable {
                 resource = declared
             }
             if let servers = object["authorization_servers"] as? [String], !servers.isEmpty {
-                authorizationServers = servers
+                // Each one costs up to four fetches; a real server names one.
+                authorizationServers = Array(servers.prefix(4))
                 serverNamedItsIssuers = true
             }
             scopes = object["scopes_supported"] as? [String] ?? []
@@ -633,11 +664,29 @@ struct MCPUpstreamOAuthClient: Sendable {
         ownClient: MCPUpstreamOAuthOwnClient? = nil
     ) async throws -> MCPUpstreamOAuthCredential {
         let hint = await challengedMetadataURL(serverURL: serverURL)
-        guard let metadata = try await discover(serverURL: serverURL, resourceMetadataURL: hint) else {
+        guard var metadata = try await discover(serverURL: serverURL, resourceMetadataURL: hint) else {
             throw MCPUpstreamOAuthError.notSupported(serverName: serverName)
         }
         guard metadata.codeChallengeMethodsSupported.contains("S256") else {
             throw MCPUpstreamOAuthError.invalidMetadata("the server does not support PKCE S256.")
+        }
+        if let ownClient {
+            // The owner's app belongs to one sign-in service. Its code,
+            // verifier, and secret go to that service's token endpoint, and
+            // its secret to the revocation endpoint at Sign Out, so both must
+            // stay where the app first signed in.
+            let service = MCPUpstreamOAuthOwnClient.signInService(of: metadata.tokenEndpoint)
+            if let pinned = ownClient.signInService, service != pinned {
+                throw MCPUpstreamOAuthError.signInServiceChanged(
+                    serverName: serverName,
+                    was: URLComponents(string: pinned)?.host ?? pinned,
+                    now: URLComponents(string: metadata.tokenEndpoint)?.host ?? metadata.tokenEndpoint
+                )
+            }
+            if let revocation = metadata.revocationEndpoint,
+               MCPUpstreamOAuthOwnClient.signInService(of: revocation) != service {
+                metadata.revocationEndpoint = nil
+            }
         }
 
         let state = Self.randomToken(byteCount: 16)
@@ -1125,15 +1174,21 @@ struct MCPUpstreamOAuthClient: Sendable {
     /// A sign-in endpoint must be HTTPS, or plain HTTP only on this Mac, so
     /// tokens never travel in the clear to another machine. A server that is
     /// not on this Mac has no business sending MacRemote to an address here:
-    /// it could reach a service meant only for this Mac.
+    /// it could reach a service meant only for this Mac. Likewise a server on
+    /// the internet may not send MacRemote into the owner's own network or
+    /// tailnet, where devices often trust any caller.
     static func requireTrustworthy(_ endpoint: String, serverURL: String) throws {
         guard let url = URL(string: endpoint), url.host != nil else {
             throw MCPUpstreamOAuthError.insecureEndpoint(endpoint)
         }
         let isOnThisMac = LocalMCPScanner.isLoopbackMCPURL(endpoint)
+        let serverIsOnThisMac = LocalMCPScanner.isLoopbackMCPURL(serverURL)
+        let staysOutOfTheNetwork = !LocalMCPScanner.isPrivateNetworkURL(endpoint)
+            || serverIsOnThisMac
+            || LocalMCPScanner.isPrivateNetworkURL(serverURL)
         let isTrustworthy = switch url.scheme?.lowercased() {
-        case "https": !isOnThisMac || LocalMCPScanner.isLoopbackMCPURL(serverURL)
-        case "http": isOnThisMac && LocalMCPScanner.isLoopbackMCPURL(serverURL)
+        case "https": (!isOnThisMac || serverIsOnThisMac) && staysOutOfTheNetwork
+        case "http": isOnThisMac && serverIsOnThisMac
         default: false
         }
         guard isTrustworthy else {
@@ -1218,6 +1273,7 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
     private let lock = NSLock()
     private var reply: Reply?
     private var waiters: [CheckedContinuation<Reply, Error>] = []
+    private var holdsPort = true
     private let serverName: String
     private let expectedState: String
 
@@ -1254,6 +1310,18 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
         relay.handler = { [weak self] connection in
             self?.handle(connection)
         }
+        Self.waitingPorts.withLock { _ = $0.insert(port) }
+    }
+
+    /// The ports a sign-in is waiting on right now. MacRemote's own sign-in
+    /// never sends its codes there (`OAuthCoordinator.beginAuthorization`): a
+    /// page the server sends the browser to could otherwise have the owner
+    /// approve an app on MacRemote itself and land that code here, and this
+    /// sign-in would post it to the server's token endpoint.
+    private static let waitingPorts = OSAllocatedUnfairLock(initialState: Set<UInt16>())
+
+    static func isWaiting(onPort port: Int) -> Bool {
+        waitingPorts.withLock { set in UInt16(exactly: port).map(set.contains) ?? false }
     }
 
     /// NWListener refuses to start without a connection handler, and `self`
@@ -1350,7 +1418,13 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
         lock.lock()
         let pending = waiters
         waiters.removeAll()
+        // Once: a later listener may be waiting on the same fixed port.
+        let heldPort = holdsPort
+        holdsPort = false
         lock.unlock()
+        if heldPort {
+            Self.waitingPorts.withLock { _ = $0.remove(port) }
+        }
         for waiter in pending {
             waiter.resume(throwing: MCPUpstreamOAuthError.cancelled)
         }

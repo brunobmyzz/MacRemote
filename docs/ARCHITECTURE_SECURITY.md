@@ -1046,8 +1046,9 @@ with `[hidden]` before anything reads it, so an upstream error can't pass
 MacRemote's sign-in on to the calling app. A part of the address that looks
 like a key is replaced only in a refusal (a failed status, a JSON-RPC error, or
 a tool's own error): a project's name or ID looks the same, and a good reply
-needs it. Only exact copies are found. A server that encodes the credential
-first gets past this, and it has the credential anyway.
+needs it. A copy is found however JSON spells each character (`\uXXXX` in
+either case, `\/`). A server that encodes the credential otherwise first gets
+past this, and it has the credential anyway.
 
 ### Upstream sign-in (OAuth) for imported HTTP servers
 
@@ -1064,8 +1065,26 @@ Invariants:
   MacRemote never sends a code or token in the clear to another machine. A
   server that is not on this Mac may name only HTTPS endpoints that are not on
   this Mac either, so it can't have MacRemote call a service meant for this Mac
-  alone. The check runs when metadata is read and again whenever a stored
-  endpoint is used.
+  alone. Nor, unless the server is on the owner's network itself, endpoints on
+  that network: a private, link-local, or carrier-grade NAT address (the
+  tailnet's among them), a unique-local or link-local IPv6 address, a one-label
+  name, or a `.local`, `.ts.net`, `.home.arpa`, or `.internal` name
+  (`LocalMCPScanner.isPrivateNetworkURL`). A public name that resolves to such
+  an address is not looked up; HTTPS then fails on the device's certificate.
+  The check runs when metadata is read and again whenever a stored endpoint is
+  used. A server may name at most four authorization servers.
+- The owner's own app is tied to the token endpoint origin of its first
+  sign-in (`MCPUpstreamOAuthOwnClient.signInService`, saved with the app). A
+  later sign-in whose server names another one is refused before the browser
+  opens, so the app's secret, code, and verifier never reach a host the server
+  picked; saving Sign-In Options again clears the tie. A revocation endpoint on
+  another origin is not used for such an app. The first sign-in takes the
+  server's word, as any sign-in does.
+- MacRemote's own sign-in refuses a loopback `redirect_uri` on a port where an
+  upstream sign-in is waiting (`MCPUpstreamOAuthRedirectListener.isWaiting`).
+  A page the server sends the browser to could otherwise have the owner
+  approve an app on MacRemote and land that code on the waiting listener,
+  which would post it to the server's token endpoint.
 - Authorization server metadata must name the issuer it was fetched for when
   the server named its authorization server. An older server that names none
   is read at its own address, and that document's issuer is used: the server
@@ -1173,7 +1192,7 @@ is shared, and one without a label counts as Write.
 | What | Kept on this Mac | Sent to |
 |---|---|---|
 | API key | Keychain, `MacRemote.upstream-mcp-access` | The server's address, in one header |
-| Own app: client ID, secret, permissions | Keychain, the same item | The sign-in service the server names. The client ID and permissions are also in the approval page's address. |
+| Own app: client ID, secret, permissions, and where it first signed in | Keychain, the same item | The sign-in service the server named at the app's first sign-in, and only that one. The client ID and permissions are also in the approval page's address. |
 | Access token | Keychain, `MacRemote.upstream-mcp-oauth` | The server's address. On sign-out, the sign-in service. |
 | Refresh token, and the client ID and secret the sign-in was made with | Keychain, the same item as the access token | The sign-in service only |
 | Address, name, and the key's header name | `mcp-servers.json` and, once imported, `tools.json` (both 0600) | The address is where requests go |

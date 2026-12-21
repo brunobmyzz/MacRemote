@@ -3342,7 +3342,15 @@ final class AppModel {
 
         mcpSignInTask = Task {
             do {
-                _ = try await client.signIn(serverURL: url, serverName: candidate.displayName, ownClient: ownClient)
+                let credential = try await client.signIn(serverURL: url, serverName: candidate.displayName, ownClient: ownClient)
+                // From now on the owner's app signs in only where it did
+                // this time, unless Sign-In Options changed meanwhile.
+                if let ownClient, ownClient.signInService == nil,
+                   (try? mcpServerAccessStore.access(for: url)) == .ownClient(ownClient) {
+                    var kept = ownClient
+                    kept.signInService = MCPUpstreamOAuthOwnClient.signInService(of: credential.tokenEndpoint)
+                    try? mcpServerAccessStore.save(.ownClient(kept), for: url)
+                }
                 var signedIn = candidate.signedInWithMacRemote()
                 let imports = signedIn.remoteHost != nil || isImported(signedIn)
                 if !imports {

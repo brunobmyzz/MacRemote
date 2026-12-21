@@ -524,8 +524,15 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   from what a server says about itself, and never say that a remote tool acts on
   this Mac, above all in an approval.
 - An address off this Mac must be HTTPS, and so must every sign-in endpoint its
-  server names, none of them on this Mac
-  (`MCPUpstreamOAuthClient.requireTrustworthy`).
+  server names, none of them on this Mac, and none on the owner's own network
+  or tailnet unless the server is there too
+  (`MCPUpstreamOAuthClient.requireTrustworthy`,
+  `LocalMCPScanner.isPrivateNetworkURL`).
+- The owner's own app signs in only at the token endpoint origin of its first
+  sign-in (`MCPUpstreamOAuthOwnClient.signInService`), and is revoked only
+  there; saving Sign-In Options clears it. MacRemote's own sign-in never sends
+  a code to a port where an upstream sign-in is waiting
+  (`MCPUpstreamOAuthRedirectListener.isWaiting`).
 - Keys, own apps, and tokens live only in the Keychain, bound to the server's
   address: `MCPServerAccessStore` (`MacRemote.upstream-mcp-access`) and
   `MCPUpstreamOAuthStore` (`MacRemote.upstream-mcp-oauth`). `mcp-servers.json`,

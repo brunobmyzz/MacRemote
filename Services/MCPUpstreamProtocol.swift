@@ -874,21 +874,74 @@ enum MCPHTTPResponseBody {
     /// Replaces each credential with "[hidden]". A server that repeats what it
     /// was sent, usually in an error message, must not pass MacRemote's
     /// sign-in on to the app that made the call.
+    ///
+    /// JSON may write any character of a credential as `\uXXXX`, and "/",
+    /// `"` and "\" with a backslash, one character at a time (.NET's encoder
+    /// writes "+" as `\u002B`), so each character matches in any of its
+    /// forms.
     static func hiding(_ credentials: [String], in body: Data) -> Data {
-        var body = body
-        // JSON may write "/" as "\/".
-        let credentials = credentials + credentials.map { $0.replacing("/", with: "\\/") }
+        let bytes = [UInt8](body)
+        let mark = Array("[hidden]".utf8)
         // Longest first, so a value inside another one leaves nothing behind.
         // A short value is no secret, and would blank out ordinary text.
-        for credential in credentials.sorted(by: { $0.count > $1.count }) where credential.count >= 8 {
-            let secret = Data(credential.utf8), mark = Data("[hidden]".utf8)
-            var start = body.startIndex
-            while let range = body.range(of: secret, in: start..<body.endIndex) {
-                body.replaceSubrange(range, with: mark)
-                start = range.lowerBound + mark.count
-            }
+        let forms = credentials
+            .filter { $0.count >= 8 }
+            .sorted { $0.count > $1.count }
+            .map { $0.unicodeScalars.map(jsonForms(of:)) }
+        guard !forms.isEmpty else { return body }
+        // Most bytes can't start any credential; skip them without a match.
+        var starts = [Bool](repeating: false, count: 256)
+        for credential in forms {
+            for form in credential.first ?? [] { if let byte = form.first { starts[Int(byte)] = true } }
         }
-        return body
+        var output = [UInt8]()
+        output.reserveCapacity(bytes.count)
+        var index = 0
+        scan: while index < bytes.count {
+            guard starts[Int(bytes[index])] else {
+                output.append(bytes[index])
+                index += 1
+                continue
+            }
+            for credential in forms {
+                if let end = matchEnd(of: credential, in: bytes, from: index) {
+                    output += mark
+                    index = end
+                    continue scan
+                }
+            }
+            output.append(bytes[index])
+            index += 1
+        }
+        return Data(output)
+    }
+
+    /// The ways a JSON string can spell one character, as UTF-8 bytes.
+    private static func jsonForms(of scalar: Unicode.Scalar) -> [[UInt8]] {
+        var forms = [Array(String(scalar).utf8)]
+        switch scalar {
+        case "/": forms.append(Array(#"\/"#.utf8))
+        case "\"": forms.append(Array(#"\""#.utf8))
+        case "\\": forms.append(Array(#"\\"#.utf8))
+        default: break
+        }
+        let units = Array(String(scalar).utf16)
+        for hex in ["%04x", "%04X"] {
+            forms.append(Array(units.map { "\\u" + String(format: hex, $0) }.joined().utf8))
+        }
+        return forms
+    }
+
+    /// Where a credential spelled in `forms` ends when it starts at `start`.
+    private static func matchEnd(of forms: [[[UInt8]]], in bytes: [UInt8], from start: Int) -> Int? {
+        var index = start
+        for character in forms {
+            guard let form = character.first(where: { form in
+                index + form.count <= bytes.count && bytes[index..<index + form.count].elementsEqual(form)
+            }) else { return nil }
+            index += form.count
+        }
+        return index
     }
 
     /// The start of a refusal's body, for an error message. A web page, which

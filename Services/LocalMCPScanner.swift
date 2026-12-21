@@ -2044,6 +2044,49 @@ struct LocalMCPScanner: Sendable {
         return address.isLoopback || address == .any || address.asIPv4.map(isThisMac) == true
     }
 
+    /// True for an address on another computer of the owner's own network: a
+    /// private, link-local, or carrier-grade NAT address (the tailnet's
+    /// 100.64/10 among them), a unique-local or link-local IPv6 address, a
+    /// one-label name, or a `.local`, `.ts.net`, `.home.arpa`, or `.internal`
+    /// name. The host is read the way the system reads it, so `10.1` and
+    /// `167772161` are 10.0.0.1. A public name that resolves to such an
+    /// address is not caught here; HTTPS then fails on the device's
+    /// certificate, which is for its own name.
+    static func isPrivateNetworkURL(_ value: String) -> Bool {
+        guard !isLoopbackMCPURL(value),
+              var host = URLComponents(string: value)?.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        if host.hasSuffix(".") { host.removeLast() }
+        func isPrivate(_ ipv4: in_addr) -> Bool {
+            let address = UInt32(bigEndian: ipv4.s_addr)
+            let ranges: [(UInt32, UInt32)] = [
+                (0x0A00_0000, 0xFF00_0000), // 10/8
+                (0xAC10_0000, 0xFFF0_0000), // 172.16/12
+                (0xC0A8_0000, 0xFFFF_0000), // 192.168/16
+                (0xA9FE_0000, 0xFFFF_0000), // 169.254/16
+                (0x6440_0000, 0xFFC0_0000), // 100.64/10
+                (0x0000_0000, 0xFF00_0000)  // 0/8
+            ]
+            return ranges.contains { address & $0.1 == $0.0 }
+        }
+        let bare = host.trimmingCharacters(in: ["[", "]"])
+        if let address = IPv6Address(bare) {
+            let first = address.rawValue[0], second = address.rawValue[1]
+            if first & 0xFE == 0xFC || (first == 0xFE && second & 0xC0 == 0x80) { return true }
+            guard let mapped = address.asIPv4 else { return false }
+            return mapped.rawValue.withUnsafeBytes { bytes in
+                isPrivate(in_addr(s_addr: bytes.loadUnaligned(as: UInt32.self)))
+            }
+        }
+        var ipv4 = in_addr()
+        if host.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == "x" }), inet_aton(host, &ipv4) == 1 {
+            return isPrivate(ipv4)
+        }
+        return !host.contains(".")
+            || [".local", ".ts.net", ".home.arpa", ".internal"].contains { host.hasSuffix($0) }
+    }
+
     /// The host to name for an address on another computer, or nil for one on
     /// this Mac. A host with letters from another alphabet is named by its
     /// encoded form, so it can't pass for the one it looks like.
