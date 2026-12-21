@@ -1071,7 +1071,7 @@ private func makeIsolatedAppModel(
     cloudflaredPath: String? = "/usr/bin/true",
     runTokenStore: CloudflareRunTokenStore? = nil
 ) throws -> AppModel {
-    let temporaryDirectory = FileManager.default.temporaryDirectory
+    let temporaryDirectory = TestFolder.run
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     let store = ToolRegistryStore(fileURL: temporaryDirectory.appendingPathComponent("tools.json"))
     return makeTestAppModel(
@@ -1185,7 +1185,7 @@ private struct TunnelScriptFixture {
 /// A stand-in for Cloudflare's helper. A gated script can stop at
 /// `read line < "$gate"` until the test calls `openGate()`.
 private func makeTunnelScript(gated: Bool = false, _ body: String) throws -> TunnelScriptFixture {
-    let directory = FileManager.default.temporaryDirectory
+    let directory = TestFolder.run
         .appendingPathComponent("MacRemoteTunnelServiceTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let executable = directory.appendingPathComponent("cloudflared-fixture")

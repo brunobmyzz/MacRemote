@@ -70,7 +70,7 @@ struct GoPublicAtLaunchTests {
         let defaults = try #require(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("instantLink", forKey: "MacRemote.addressMode")
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = TestFolder.run.appendingPathComponent(UUID().uuidString)
         let model = makeTestAppModel(
             userDefaults: defaults,
             toolStore: ToolRegistryStore(fileURL: directory.appendingPathComponent("tools.json"))

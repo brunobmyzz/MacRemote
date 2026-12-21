@@ -427,7 +427,7 @@ struct ConnectedAppArtworkTests {
     private static func isolatedAppModel() throws -> AppModel {
         let suiteName = "MacRemoteTests.artwork.\(UUID().uuidString)"
         let defaults = try #require(TestDefaults.suite(suiteName))
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestFolder.run
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let store = ToolRegistryStore(fileURL: directory.appendingPathComponent("tools.json"))
         return makeTestAppModel(userDefaults: defaults, toolStore: store)

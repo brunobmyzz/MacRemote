@@ -17,7 +17,7 @@ struct FileEditToolTests {
     private static let workLog = Data("# Work log\r\n\r\n## Monday\r\nShipped the café menu.\r\n\r\n## Tuesday\r\nReviewed notes".utf8)
 
     private func makeWorkLog() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestFolder.run
             .appendingPathComponent("macremote-file-edit-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let fileURL = directory.appendingPathComponent("log.md")
@@ -581,7 +581,7 @@ struct FileEditToolTests {
     /// Each refusal happens in validation, which runs before the owner is
     /// asked, so none of these calls would ever reach an approval prompt.
     @Test func callsThatCannotRunAreRefusedBeforeApproval() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestFolder.run
             .appendingPathComponent("macremote-file-edit-home-\(UUID().uuidString)", isDirectory: true)
         let home = root.appendingPathComponent("home", isDirectory: true)
         for folder in ["Documents/folder", ".ssh"] {

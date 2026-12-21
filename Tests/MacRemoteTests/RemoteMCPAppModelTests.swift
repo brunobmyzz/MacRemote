@@ -755,7 +755,7 @@ private struct RemoteContext {
         signInKeychain: InMemoryKeychainSecretStore = InMemoryKeychainSecretStore()
     ) throws {
         signIns = MCPUpstreamOAuthStore(keychain: signInKeychain)
-        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        root = TestFolder.run.appendingPathComponent(UUID().uuidString, isDirectory: true)
         home = root.appendingPathComponent("home", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         toolsURL = root.appendingPathComponent("tools.json")

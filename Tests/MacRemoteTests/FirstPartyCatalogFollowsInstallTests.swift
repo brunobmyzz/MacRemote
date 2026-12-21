@@ -1479,7 +1479,7 @@ private struct Fixture {
     let defaults: SaveOrderDefaults
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        root = TestFolder.run.appendingPathComponent(UUID().uuidString, isDirectory: true)
         home = root.appendingPathComponent("home", isDirectory: true)
         bin = home.appendingPathComponent("bin", isDirectory: true)
         localBin = home.appendingPathComponent(".local/bin", isDirectory: true)

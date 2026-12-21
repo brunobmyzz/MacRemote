@@ -820,7 +820,7 @@ private func waitForMCPManualScan(on model: AppModel, attempts: Int = 5000) asyn
 }
 
 private func makeTemporaryHome() throws -> URL {
-    let home = FileManager.default.temporaryDirectory
+    let home = TestFolder.run
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     return home
@@ -946,7 +946,7 @@ private func makeMCPDiscoveryContext(
     processRunner: any ProcessRunning,
     prewriteMCPCache: Data? = nil
 ) throws -> MCPDiscoveryContext {
-    let root = FileManager.default.temporaryDirectory
+    let root = TestFolder.run
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     let home = root.appendingPathComponent("home", isDirectory: true)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -1003,7 +1003,7 @@ private struct CLIFreshnessContext {
 
 @MainActor
 private func makeCLIFreshnessContext() throws -> CLIFreshnessContext {
-    let root = FileManager.default.temporaryDirectory
+    let root = TestFolder.run
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     let home = root.appendingPathComponent("home")
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)

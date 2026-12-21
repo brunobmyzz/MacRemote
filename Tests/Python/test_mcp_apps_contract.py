@@ -92,6 +92,10 @@ class MCPAppsWidgetBrowserTests(unittest.TestCase):
                 "--disable-background-networking",
                 "--disable-default-apps",
                 "--disable-gpu",
+                # Chrome copies its whole app into a temporary folder at launch
+                # and deletes the copy when it quits. The timeout below kills
+                # it, which would leave the copy behind, so make none.
+                "--disable-features=MacAppCodeSignClone",
                 "--no-first-run",
                 "--allow-file-access-from-files",
                 "--run-all-compositor-stages-before-draw",

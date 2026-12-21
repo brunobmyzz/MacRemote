@@ -9,7 +9,7 @@ struct WholeMacFileAccessTests {
     /// A fake home with a key, a credentials file, a hidden file, and a few
     /// documents, plus a folder outside the home.
     private func makeDisk() throws -> (home: URL, outside: URL) {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestFolder.run
             .appendingPathComponent("macremote-whole-mac-\(UUID().uuidString)", isDirectory: true)
         let home = root.appendingPathComponent("home", isDirectory: true)
         let outside = root.appendingPathComponent("outside", isDirectory: true)

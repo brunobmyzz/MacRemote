@@ -199,7 +199,7 @@ private func makeIsolatedDefaults(
 
 @MainActor
 private func makeIsolatedAppModel(userDefaults: UserDefaults) throws -> AppModel {
-    let temporaryDirectory = FileManager.default.temporaryDirectory
+    let temporaryDirectory = TestFolder.run
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     let store = ToolRegistryStore(fileURL: temporaryDirectory.appendingPathComponent("tools.json"))
     // A missing Cloudflare helper now blocks the public-link check, so readiness
