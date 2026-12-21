@@ -1,10 +1,11 @@
 import Foundation
 
 /// Product identity MacRemote publishes when it speaks MCP as either a server
-/// or a client. Keep this aligned with the packaged app version.
+/// or a client.
 enum MacRemoteProductInfo {
     static let name = "MacRemote"
-    static let version = "1.0"
+    /// The running app's own version. A test run has no app bundle to read.
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
     /// Where people read about MacRemote. Each Mac's own public link is a
     /// private endpoint, not a product page.
     static let websiteURL = "https://www.macstories.net"

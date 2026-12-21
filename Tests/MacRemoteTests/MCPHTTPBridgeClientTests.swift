@@ -104,7 +104,7 @@ struct MCPHTTPBridgeClientTests {
         let initializeParams = try #require(requests[1].body["params"] as? [String: Any])
         let clientInfo = try #require(initializeParams["clientInfo"] as? [String: Any])
         #expect(clientInfo["name"] as? String == "MacRemote")
-        #expect(clientInfo["version"] as? String == "1.0")
+        #expect(clientInfo["version"] as? String == MacRemoteProductInfo.version)
         #expect(requests[2].headers["Mcp-Session-Id"] == "session-1")
         #expect(requests[3].headers["Mcp-Session-Id"] == "session-1")
         #expect(requests[3].headers["MCP-Protocol-Version"] == "2025-06-18")

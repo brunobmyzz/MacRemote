@@ -13,7 +13,8 @@ import Testing
 @Suite struct MCPUpstreamProtocolTests {
     @Test func clientInfoUsesTheReleaseIdentity() {
         #expect(MacRemoteProductInfo.name == "MacRemote")
-        #expect(MacRemoteProductInfo.version == "1.0")
+        // The fallback: a version written into the code would fail here.
+        #expect(MacRemoteProductInfo.version == "0.0.0")
         #expect(MCPUpstreamProtocol.clientInfo["name"] as? String == MacRemoteProductInfo.name)
         #expect(MCPUpstreamProtocol.clientInfo["version"] as? String == MacRemoteProductInfo.version)
     }
