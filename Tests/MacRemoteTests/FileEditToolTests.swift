@@ -106,6 +106,12 @@ struct FileEditToolTests {
         #expect(refusal(tool, call("new.txt", "Hello there.", "base64"))?.contains("utf8") == true)
         #expect(refusal(tool, call("no/such/new.txt", "x", "utf8"))?.contains("folder in path does not exist") == true)
         #expect(refusal(tool, call("log.md", "x", "utf8"))?.contains("already exists") == true)
+        // An append to a folder or a read-only file.
+        #expect(chmod(folder + "/log.md", 0o444) == 0)
+        for name in ["", "log.md"] {
+            let append = call(name, "x", "utf8").merging(["mode": .string("append")]) { $1 }
+            #expect(refusal(tool, append)?.contains("Could not open file") == true)
+        }
         #expect(refusal(tool, call("empty.txt", "", "utf8")) == nil)
         let result = try await run(tool, call("empty.txt", "", "utf8"))
         #expect(result.exitCode == 0)
@@ -288,6 +294,29 @@ struct FileEditToolTests {
             #expect(text.components(separatedBy: entry).count == 2, "\(entry) is not in the file exactly once")
         }
         try expectMetadataSurvived(fileURL)
+    }
+
+    /// The parts of a large file, sent as Write File appends all at once.
+    @Test func concurrentWriteFileAppendsAllLand() async throws {
+        let fileURL = try makeWorkLog()
+        let executor = self.executor
+        let tool = FileTransferToolCatalog.writeFileTool
+        for round in 1...10 {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for _ in 0..<8 {
+                    group.addTask {
+                        _ = try await executor.execute(tool: tool, parameters: [
+                            "path": .string(fileURL.path),
+                            "data": .string(String(repeating: "x", count: 60_000)),
+                            "encoding": .string("utf8"),
+                            "mode": .string("append")
+                        ], timeoutSeconds: tool.timeoutSeconds)
+                    }
+                }
+                try await group.waitForAll()
+            }
+            #expect(try Data(contentsOf: fileURL).count == Self.workLog.count + round * 8 * 60_000)
+        }
     }
 
     /// Another app changes the file after the edit read it, in place or by

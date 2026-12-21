@@ -339,8 +339,8 @@ when one of them reports missing access.
 
 Missing command-line apps are normal. Open **Tools**, choose **Add from
 Library**, and add a tool that is available on your Mac. Confirm that at least
-one tool row says **All Apps** or names your app. No app sees a tool that says
-**Not Shared**; click those words to change who gets it.
+one tool row says **All Apps**. If none does, click what a row says to see and
+change which apps get that tool.
 
 #### The Instant Link button is unavailable
 

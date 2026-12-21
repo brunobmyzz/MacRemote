@@ -557,12 +557,9 @@ struct NativeToolExecutor: Sendable {
             }
             if let failure { return .failure(failure) }
         } else {
+            guard commit() else { return .failure(.timedOut) }
             do {
-                let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: write.path))
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                guard commit() else { return .failure(.timedOut) }
-                try handle.write(contentsOf: write.payload)
+                try write.appendTo?.write(contentsOf: write.payload)
             } catch {
                 return .failure(.ioError("Could not append to file: \(error.localizedDescription)"))
             }
@@ -574,13 +571,14 @@ struct NativeToolExecutor: Sendable {
         ])
     }
 
-    /// A Write File call worked out without changing anything. `target` is
-    /// nil when the bytes go at the end of an existing file.
+    /// A Write File call worked out without changing anything. The bytes go
+    /// to `target`, or at the end of the existing file held in `appendTo`.
     private struct PlannedWrite {
         let path: String
         let payload: Data
         let mode: String
-        let target: SaveTarget?
+        var target: SaveTarget?
+        var appendTo: FileHandle?
     }
 
     /// The bytes a Write File call saves and where, or why it can't. Runs
@@ -600,7 +598,12 @@ struct NativeToolExecutor: Sendable {
         }
         let mode = string(named: "mode", in: parameters, default: "create")
         if mode == "append", FileManager.default.fileExists(atPath: path) {
-            return .success(PlannedWrite(path: path, payload: payload, mode: mode, target: nil))
+            // O_APPEND: parts of a file sent at the same time all land.
+            // O_NONBLOCK: a pipe with no reader fails instead of waiting.
+            let file = open(path, O_WRONLY | O_APPEND | O_NONBLOCK | O_CLOEXEC)
+            guard file >= 0 else { return .failure(Self.openFailure(errno)) }
+            let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+            return .success(PlannedWrite(path: path, payload: payload, mode: mode, appendTo: handle))
         }
         return openTarget(at: path)
             .mapError { $0.code == "not_found" ? .folderNotFound : $0 }
