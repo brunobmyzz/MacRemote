@@ -875,73 +875,89 @@ enum MCPHTTPResponseBody {
     /// was sent, usually in an error message, must not pass MacRemote's
     /// sign-in on to the app that made the call.
     ///
-    /// JSON may write any character of a credential as `\uXXXX`, and "/",
-    /// `"` and "\" with a backslash, one character at a time (.NET's encoder
-    /// writes "+" as `\u002B`), so each character matches in any of its
-    /// forms.
+    /// JSON may spell any character with an escape, one character at a time
+    /// (.NET's encoder writes "+" as `\u002B`; many write "/" as `\/`). So the
+    /// search runs over the body with each escape spelled one way
+    /// (`canonicalEscapes`), which reads as the same JSON, for each credential
+    /// as sent and as a JSON string holds it. A body that repeats none comes
+    /// back as it was. Every step is linear in the body, whatever the server
+    /// sends.
     static func hiding(_ credentials: [String], in body: Data) -> Data {
-        let bytes = [UInt8](body)
-        let mark = Array("[hidden]".utf8)
-        // Longest first, so a value inside another one leaves nothing behind.
         // A short value is no secret, and would blank out ordinary text.
-        let forms = credentials
-            .filter { $0.count >= 8 }
-            .sorted { $0.count > $1.count }
-            .map { $0.unicodeScalars.map(jsonForms(of:)) }
-        guard !forms.isEmpty else { return body }
-        // Most bytes can't start any credential; skip them without a match.
-        var starts = [Bool](repeating: false, count: 256)
-        for credential in forms {
-            for form in credential.first ?? [] { if let byte = form.first { starts[Int(byte)] = true } }
+        let secrets = credentials.filter { $0.count >= 8 }
+        guard !secrets.isEmpty else { return body }
+        let forms = Set(secrets.flatMap {
+            [$0, $0.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")]
+        })
+        let mark = Data("[hidden]".utf8)
+        var spelled = canonicalEscapes(body)
+        var found = false
+        // Longest first, so a value inside another one leaves nothing behind.
+        for form in forms.sorted(by: { $0.utf8.count > $1.utf8.count }) {
+            let secret = Data(form.utf8)
+            var output = Data(), start = spelled.startIndex, replaced = false
+            while let range = spelled.range(of: secret, in: start..<spelled.endIndex) {
+                output += spelled[start..<range.lowerBound]
+                output += mark
+                start = range.upperBound
+                replaced = true
+            }
+            guard replaced else { continue }
+            output += spelled[start..<spelled.endIndex]
+            spelled = output
+            found = true
+        }
+        return found ? spelled : body
+    }
+
+    /// The body with each JSON escape of a printable ASCII character written
+    /// the one way: `\"` and `\\` stay escaped, `\/` and the other
+    /// `\u0020`-`\u007E` escapes become the character, and anything else is
+    /// left as it is. JSON reads the result the same. An escaped backslash is
+    /// passed over whole, so the `u0041` in `\\u0041` stays text.
+    static func canonicalEscapes(_ body: Data) -> Data {
+        let backslash = UInt8(ascii: "\\"), quote = UInt8(ascii: "\""), slash = UInt8(ascii: "/")
+        let bytes = [UInt8](body)
+        guard bytes.contains(backslash) else { return body }
+        func hex(_ byte: UInt8) -> UInt16? {
+            switch byte {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"): UInt16(byte - UInt8(ascii: "0"))
+            case UInt8(ascii: "a")...UInt8(ascii: "f"): UInt16(byte - UInt8(ascii: "a") + 10)
+            case UInt8(ascii: "A")...UInt8(ascii: "F"): UInt16(byte - UInt8(ascii: "A") + 10)
+            default: nil
+            }
         }
         var output = [UInt8]()
         output.reserveCapacity(bytes.count)
         var index = 0
-        scan: while index < bytes.count {
-            guard starts[Int(bytes[index])] else {
+        while index < bytes.count {
+            guard bytes[index] == backslash, index + 1 < bytes.count else {
                 output.append(bytes[index])
                 index += 1
                 continue
             }
-            for credential in forms {
-                if let end = matchEnd(of: credential, in: bytes, from: index) {
-                    output += mark
-                    index = end
-                    continue scan
+            let next = bytes[index + 1]
+            if next == slash {
+                output.append(slash)
+                index += 2
+            } else if next == UInt8(ascii: "u"), index + 6 <= bytes.count,
+                      let unit = bytes[index + 2..<index + 6].reduce(UInt16?(0), { value, byte in
+                          guard let value, let digit = hex(byte) else { return nil }
+                          return value << 4 | digit
+                      }),
+                      (0x20...0x7E).contains(unit) {
+                let character = UInt8(unit)
+                if character == quote || character == backslash {
+                    output.append(backslash)
                 }
+                output.append(character)
+                index += 6
+            } else {
+                output += [bytes[index], next]
+                index += 2
             }
-            output.append(bytes[index])
-            index += 1
         }
         return Data(output)
-    }
-
-    /// The ways a JSON string can spell one character, as UTF-8 bytes.
-    private static func jsonForms(of scalar: Unicode.Scalar) -> [[UInt8]] {
-        var forms = [Array(String(scalar).utf8)]
-        switch scalar {
-        case "/": forms.append(Array(#"\/"#.utf8))
-        case "\"": forms.append(Array(#"\""#.utf8))
-        case "\\": forms.append(Array(#"\\"#.utf8))
-        default: break
-        }
-        let units = Array(String(scalar).utf16)
-        for hex in ["%04x", "%04X"] {
-            forms.append(Array(units.map { "\\u" + String(format: hex, $0) }.joined().utf8))
-        }
-        return forms
-    }
-
-    /// Where a credential spelled in `forms` ends when it starts at `start`.
-    private static func matchEnd(of forms: [[[UInt8]]], in bytes: [UInt8], from start: Int) -> Int? {
-        var index = start
-        for character in forms {
-            guard let form = character.first(where: { form in
-                index + form.count <= bytes.count && bytes[index..<index + form.count].elementsEqual(form)
-            }) else { return nil }
-            index += form.count
-        }
-        return index
     }
 
     /// The start of a refusal's body, for an error message. A web page, which

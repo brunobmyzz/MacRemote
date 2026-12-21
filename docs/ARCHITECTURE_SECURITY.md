@@ -1047,7 +1047,8 @@ MacRemote's sign-in on to the calling app. A part of the address that looks
 like a key is replaced only in a refusal (a failed status, a JSON-RPC error, or
 a tool's own error): a project's name or ID looks the same, and a good reply
 needs it. A copy is found however JSON spells each character (`\uXXXX` in
-either case, `\/`). A server that encodes the credential otherwise first gets
+either case, `\/`, `\"`, `\\`): the search runs over the body with each such
+escape written one way, which JSON reads the same, in time linear in the body. A server that encodes the credential otherwise first gets
 past this, and it has the credential anyway.
 
 ### Upstream sign-in (OAuth) for imported HTTP servers
@@ -1065,12 +1066,14 @@ Invariants:
   MacRemote never sends a code or token in the clear to another machine. A
   server that is not on this Mac may name only HTTPS endpoints that are not on
   this Mac either, so it can't have MacRemote call a service meant for this Mac
-  alone. Nor, unless the server is on the owner's network itself, endpoints on
-  that network: a private, link-local, or carrier-grade NAT address (the
-  tailnet's among them), a unique-local or link-local IPv6 address, a one-label
-  name, or a `.local`, `.ts.net`, `.home.arpa`, or `.internal` name
-  (`LocalMCPScanner.isPrivateNetworkURL`). A public name that resolves to such
-  an address is not looked up; HTTPS then fails on the device's certificate.
+  alone. Nor endpoints on the owner's own network, except on the server's own
+  host: a private, link-local, or carrier-grade NAT address (the tailnet's
+  among them), a unique-local or link-local IPv6 address, a one-label name, or
+  a `.local`, `.ts.net`, `.home.arpa`, or `.internal` name
+  (`LocalMCPScanner.isPrivateNetworkURL`). A server under `.ts.net` gets no more
+  than that: Tailscale Funnel can put anyone's server there. MacRemote doesn't
+  look names up, so a public name that leads into the owner's network (a
+  home server's name with a public certificate) is not caught.
   The check runs when metadata is read and again whenever a stored endpoint is
   used. A server may name at most four authorization servers.
 - The owner's own app is tied to the token endpoint origin of its first

@@ -11,6 +11,15 @@ enum MCPServerAccess: Codable, Equatable, Sendable {
 
     static let defaultAPIKeyHeader = "Authorization"
     static let defaultAPIKeyPrefix = "Bearer "
+
+    /// What the owner chose, without where their app first signed in, which
+    /// MacRemote records itself. Saving the same choice again keeps the
+    /// sign-in, though it clears that record.
+    var asChosen: MCPServerAccess {
+        guard case .ownClient(var client) = self else { return self }
+        client.signInService = nil
+        return .ownClient(client)
+    }
 }
 
 /// Keychain-backed store for `MCPServerAccess`, one item per server address.

@@ -524,8 +524,8 @@ re-add: recreation gets a new permission epoch and cannot inherit old allowances
   from what a server says about itself, and never say that a remote tool acts on
   this Mac, above all in an approval.
 - An address off this Mac must be HTTPS, and so must every sign-in endpoint its
-  server names, none of them on this Mac, and none on the owner's own network
-  or tailnet unless the server is there too
+  server names, none of them on this Mac, and none on another computer of the
+  owner's own network or tailnet (only the server's own host may be there)
   (`MCPUpstreamOAuthClient.requireTrustworthy`,
   `LocalMCPScanner.isPrivateNetworkURL`).
 - The owner's own app signs in only at the token endpoint origin of its first

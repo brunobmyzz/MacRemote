@@ -2049,9 +2049,8 @@ struct LocalMCPScanner: Sendable {
     /// 100.64/10 among them), a unique-local or link-local IPv6 address, a
     /// one-label name, or a `.local`, `.ts.net`, `.home.arpa`, or `.internal`
     /// name. The host is read the way the system reads it, so `10.1` and
-    /// `167772161` are 10.0.0.1. A public name that resolves to such an
-    /// address is not caught here; HTTPS then fails on the device's
-    /// certificate, which is for its own name.
+    /// `167772161` are 10.0.0.1. MacRemote doesn't look names up, so a public
+    /// name that leads to such an address is not caught.
     static func isPrivateNetworkURL(_ value: String) -> Bool {
         guard !isLoopbackMCPURL(value),
               var host = URLComponents(string: value)?.host?.lowercased(), !host.isEmpty else {

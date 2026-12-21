@@ -1174,18 +1174,22 @@ struct MCPUpstreamOAuthClient: Sendable {
     /// A sign-in endpoint must be HTTPS, or plain HTTP only on this Mac, so
     /// tokens never travel in the clear to another machine. A server that is
     /// not on this Mac has no business sending MacRemote to an address here:
-    /// it could reach a service meant only for this Mac. Likewise a server on
-    /// the internet may not send MacRemote into the owner's own network or
-    /// tailnet, where devices often trust any caller.
+    /// it could reach a service meant only for this Mac. Likewise a server may
+    /// not send MacRemote to another computer on the owner's own network or
+    /// tailnet, where devices often trust any caller. Only its own host is
+    /// allowed there: a `.ts.net` name can be anyone's server, through Funnel.
     static func requireTrustworthy(_ endpoint: String, serverURL: String) throws {
         guard let url = URL(string: endpoint), url.host != nil else {
             throw MCPUpstreamOAuthError.insecureEndpoint(endpoint)
         }
         let isOnThisMac = LocalMCPScanner.isLoopbackMCPURL(endpoint)
         let serverIsOnThisMac = LocalMCPScanner.isLoopbackMCPURL(serverURL)
+        func host(_ address: String) -> String? {
+            URLComponents(string: address)?.host.map { $0.lowercased().trimmingCharacters(in: ["."]) }
+        }
         let staysOutOfTheNetwork = !LocalMCPScanner.isPrivateNetworkURL(endpoint)
             || serverIsOnThisMac
-            || LocalMCPScanner.isPrivateNetworkURL(serverURL)
+            || (host(endpoint) != nil && host(endpoint) == host(serverURL))
         let isTrustworthy = switch url.scheme?.lowercased() {
         case "https": (!isOnThisMac || serverIsOnThisMac) && staysOutOfTheNetwork
         case "http": isOnThisMac && serverIsOnThisMac
@@ -1414,17 +1418,18 @@ final class MCPUpstreamOAuthRedirectListener: @unchecked Sendable {
     }
 
     func cancel() {
-        listener.cancel()
         lock.lock()
         let pending = waiters
         waiters.removeAll()
-        // Once: a later listener may be waiting on the same fixed port.
+        // Once, and before the port closes: a later listener may be waiting
+        // on the same fixed port.
         let heldPort = holdsPort
         holdsPort = false
         lock.unlock()
         if heldPort {
             Self.waitingPorts.withLock { _ = $0.remove(port) }
         }
+        listener.cancel()
         for waiter in pending {
             waiter.resume(throwing: MCPUpstreamOAuthError.cancelled)
         }

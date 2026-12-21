@@ -113,6 +113,18 @@ extension MCPUpstreamOAuthTests {
         #expect(!text.contains(key), "the app received the saved key: \(text)")
     }
 
+    /// A key with a backslash or a quote, which JSON always escapes, is
+    /// hidden too, and what is left is still JSON.
+    @Test(arguments: ["pa55\\word-9f2c81aa", "pa55word-9f2c81a\\", "pa55\"word-9f2c81aa"])
+    func aKeyThatJSONMustEscapeIsHidden(_ key: String) throws {
+        let reply = try JSONSerialization.checkedData(withJSONObject: ["error": "unknown key \(key)"])
+
+        let hidden = MCPHTTPResponseBody.hiding([key], in: reply)
+
+        let parsed = try #require(try JSONSerialization.checkedObject(with: hidden) as? [String: String])
+        #expect(parsed["error"] == "unknown key [hidden]")
+    }
+
     // MARK: 3. MacRemote's own address
 
     /// Add MCP Server… refuses MacRemote's own address, so it can't bridge
@@ -150,12 +162,19 @@ extension MCPUpstreamOAuthTests {
         }
     }
 
-    /// A server that is itself on the owner's network, and a public sign-in
-    /// service, still work.
-    @Test func aServerOnTheOwnersNetworkStillSignsInThere() throws {
-        try MCPUpstreamOAuthClient.requireTrustworthy("https://nas.tail1234.ts.net/token", serverURL: "https://nas.tail1234.ts.net/mcp")
-        try MCPUpstreamOAuthClient.requireTrustworthy("https://192.168.1.20/token", serverURL: "https://nas.tail1234.ts.net/mcp")
+    /// A server on the owner's network may sign in on its own host only: a
+    /// `.ts.net` name can be anyone's server, through Tailscale Funnel. A
+    /// public sign-in service still works from anywhere.
+    @Test func aServerOnTheOwnersNetworkSignsInOnlyOnItsOwnHost() throws {
+        let tailnetServer = "https://mcp.tail9999.ts.net/mcp"
+        try MCPUpstreamOAuthClient.requireTrustworthy("https://MCP.tail9999.ts.net./token", serverURL: tailnetServer)
+        try MCPUpstreamOAuthClient.requireTrustworthy("https://login.example.com/token", serverURL: tailnetServer)
         try MCPUpstreamOAuthClient.requireTrustworthy("https://login.example.com/token", serverURL: "https://mcp.vendor.example/mcp")
+        for other in ["https://nas.tail1234.ts.net/admin", "https://192.168.1.1/token", "https://100.64.0.7/token"] {
+            #expect(throws: (any Error).self, "accepted \(other)") {
+                try MCPUpstreamOAuthClient.requireTrustworthy(other, serverURL: tailnetServer)
+            }
+        }
     }
 
     /// The same rule in use. A 401 from an added server is followed, with no

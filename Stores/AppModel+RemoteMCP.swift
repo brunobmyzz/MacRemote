@@ -132,7 +132,7 @@ extension AppModel {
         asked.needsSignIn = false
         asked.probeError = nil
         localMCPScanState = localMCPScanState.replacingCandidate(asked)
-        if access != saved, !isListedByAnotherApp(url) {
+        if access?.asChosen != saved?.asChosen, !isListedByAnotherApp(url) {
             upstreamOAuth.signOut(serverURL: url)
         }
         appendLog(level: .info, "Changed the sign-in options for \(candidate.displayName).")

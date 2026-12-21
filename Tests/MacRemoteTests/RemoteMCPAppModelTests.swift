@@ -701,6 +701,36 @@ extension MCPUpstreamOAuthTests {
         #expect(kept.signInService == MCPUpstreamOAuthOwnClient.signInService(of: context.service.url))
         #expect(context.toolIDs == ["notes_create", "notes_search"])
     }
+
+    /// Saving Sign-In Options without a change keeps the sign-in. It clears
+    /// where the app first signed in, which is how the owner moves an app.
+    @MainActor
+    @Test func savingUnchangedSignInOptionsKeepsTheSignIn() async throws {
+        let context = try RemoteContext()
+        defer { context.tearDown() }
+        context.service.update {
+            $0.signIn = .required
+            $0.registers = false
+        }
+        var signIn = MCPServerSignInOptions()
+        signIn.method = .ownApp
+        signIn.clientID = "own-app"
+        signIn.clientSecret = "own-secret"
+        let candidate = try await context.add(signIn: signIn)
+        try await context.signIn(to: candidate)
+
+        let unchanged = context.model.mcpServerSignInOptions(candidateID: candidate.id)
+        #expect(context.model.changeMCPServerSignInOptions(candidateID: candidate.id, to: unchanged) == nil)
+
+        #expect(context.signIns.isSignedIn(context.service.url))
+        await context.settle()
+        #expect(context.signIns.isSignedIn(context.service.url))
+        guard case .ownClient(let saved)? = try context.access.access(for: context.service.url) else {
+            Issue.record("the owner's app is gone")
+            return
+        }
+        #expect(saved.clientSecret == "own-secret" && saved.signInService == nil)
+    }
 }
 
 // MARK: - Helpers
