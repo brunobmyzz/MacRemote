@@ -1046,10 +1046,13 @@ with `[hidden]` before anything reads it, so an upstream error can't pass
 MacRemote's sign-in on to the calling app. A part of the address that looks
 like a key is replaced only in a refusal (a failed status, a JSON-RPC error, or
 a tool's own error): a project's name or ID looks the same, and a good reply
-needs it. A copy is found however JSON spells each character (`\uXXXX` in
-either case, `\/`, `\"`, `\\`): the search runs over the body with each such
-escape written one way, which JSON reads the same, in time linear in the body. A server that encodes the credential otherwise first gets
-past this, and it has the credential anyway.
+needs it. A copy is found however JSON escapes each printable ASCII character
+in it (`\uXXXX` in either case, `\/`, `\"`, `\\`): the search runs over the body
+with each such escape written one way, which JSON reads the same, in time
+linear in the body. A non-ASCII character escaped as `\uXXXX`, or a credential
+that itself holds the text `\/` or `\u`, is not found; credentials sent in HTTP
+headers are ASCII in practice. A server that encodes the credential otherwise
+first gets past this, and it has the credential anyway.
 
 ### Upstream sign-in (OAuth) for imported HTTP servers
 
