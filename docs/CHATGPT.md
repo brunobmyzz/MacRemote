@@ -42,7 +42,7 @@ before you share tools that write or delete.
 
 1. Leave the sign-in method on **Dynamic OAuth**, the default. In **Settings →
    General → Connect an App**, the **Sign-in method** row should say
-   **Dynamic OAuth** with a **Default** chip. ChatGPT cannot connect while
+   **Dynamic OAuth**, with no **Advanced** chip. ChatGPT cannot connect while
    **OAuth Client Secret** or **Single Header** is selected.
 2. Optional: choose **ChatGPT** under **App** in the same section. This only
    changes the instructions shown there.

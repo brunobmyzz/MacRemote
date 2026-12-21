@@ -247,8 +247,8 @@ App-specific notes:
   nothing seems to happen. Allow pop-ups for agent.meta.ai first: in Safari, open
   **Settings → Websites → Pop-up Windows**. Other browsers may block it too.
   Each **Connect** registers Muse again, so an attempt that did not finish can
-  leave an extra Muse under **Apps**. Sign out the ones that are not
-  **Active**.
+  leave an extra Muse under **Apps**. Sign out the ones marked **Waiting to
+  finish signing in** or **Sign-in expired**.
 - **Other apps.** Any app that can add a remote MCP server with OAuth sign-in
   works the same way. An app that cannot finish an OAuth sign-in may need one
   of the [advanced sign-in methods](docs/GUIDE.md#sign-in-methods).
@@ -339,7 +339,8 @@ when one of them reports missing access.
 
 Missing command-line apps are normal. Open **Tools**, choose **Add from
 Library**, and add a tool that is available on your Mac. Confirm that at least
-one tool has **Share** turned on.
+one tool row says **All Apps** or names your app. No app sees a tool that says
+**Not Shared**; click those words to change who gets it.
 
 #### The Instant Link button is unavailable
 

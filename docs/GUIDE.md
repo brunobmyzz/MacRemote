@@ -614,8 +614,8 @@ Windsurf, Zed, and LM Studio, and share them through MacRemote.
 
 In **Tools**, the column on the left lists command-line tool groups first and
 MCP servers below them. **Scan This Mac** reads the known config files of those
-apps. Each server has its own page with **Import** or **Refresh** and **Share
-All**.
+apps. Each server has its own page, with **Import** until you add it, then
+**Refresh** and one sharing button for all of its tools.
 
 - A scan asks only servers that are already running. It does not start a
   server named in another app's config file. MacRemote starts such a server
