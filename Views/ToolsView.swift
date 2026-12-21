@@ -1592,7 +1592,7 @@ struct ToolsView: View {
         guard !candidates.isEmpty || !bridgeTools.isEmpty else {
             return "None found yet"
         }
-        let newCount = candidates.count(where: \.isNewSinceLastScan)
+        let newCount = appModel.newUnimportedMCPCandidateCount
         let imported = "\(importedCount) imported"
         return newCount > 0 ? "\(newCount) new · \(imported)" : imported
     }

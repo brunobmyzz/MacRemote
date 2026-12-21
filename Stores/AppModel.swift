@@ -2320,7 +2320,7 @@ final class AppModel {
             queueAutomaticFirstPartyImports(from: candidates)
             queueRemoteToolChecks()
 
-            let newCount = candidates.count(where: \.isNewSinceLastScan)
+            let newCount = newUnimportedMCPCandidateCount
             if previousSnapshot != liveSnapshot || newCount > 0 {
                 appendLog(
                     level: .info,

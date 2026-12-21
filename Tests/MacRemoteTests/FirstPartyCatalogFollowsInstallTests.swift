@@ -481,6 +481,25 @@ struct FirstPartyCatalogFollowsInstallTests {
     }
 
     @MainActor
+    @Test("Activity counts only the servers not added yet as new, like the sidebar")
+    func activityCountsNewServersLikeTheSidebar() async throws {
+        let fixture = try Fixture()
+        defer { fixture.tearDown() }
+        try fixture.installServer("musicctl", tools: [("musicctl_search", "ro")])
+        try fixture.installServer("photoctl", tools: [("photoctl_albums", "ro")])
+        let model = fixture.makeModel()
+        await fixture.refresh(model)
+        model.importFirstPartyMCPProvider(FirstPartyMCPProviderCatalog.musicCTL, intent: .add)
+        await fixture.waitForImports(model)
+
+        await fixture.refresh(model)
+
+        #expect(model.newUnimportedMCPCandidateCount == 1)
+        let line = model.logs.first { $0.message.hasPrefix("Checked MCP configs") }
+        #expect(line?.message == "Checked MCP configs: 2 servers detected, 1 new.")
+    }
+
+    @MainActor
     @Test("A never-added MusicCTL whose only legacy tool the owner edited is not imported")
     func onlyEditedLegacyToolsDoNotImport() async throws {
         let fixture = try Fixture()
