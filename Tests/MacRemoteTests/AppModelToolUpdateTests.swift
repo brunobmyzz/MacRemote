@@ -1340,7 +1340,7 @@ private struct ToolUpdateContext {
 @MainActor
 private func makeToolUpdateContext() throws -> ToolUpdateContext {
     let defaults = try makeIsolatedToolUpdateDefaults()
-    let storeURL = FileManager.default.temporaryDirectory
+    let storeURL = TestFolder.run
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
         .appendingPathComponent("tools.json")
     let model = makeTestAppModel(userDefaults: defaults, toolStore: ToolRegistryStore(fileURL: storeURL))

@@ -14,7 +14,7 @@ struct FileTransferToolTests {
     }
 
     private static func makeArtifactRoot() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestFolder.run
             .appendingPathComponent("macremote-file-transfer-artifacts-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
@@ -1322,7 +1322,7 @@ struct FileTransferToolTests {
     }
 
     private func makeTemporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestFolder.run
             .appendingPathComponent("macremote-file-transfer-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

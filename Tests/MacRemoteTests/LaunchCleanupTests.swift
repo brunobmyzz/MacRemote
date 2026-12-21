@@ -8,7 +8,7 @@ struct LaunchCleanupTests {
     private func makeInstall() throws -> (defaults: UserDefaults, suite: String, storeURL: URL) {
         let suite = "MacRemoteTests.LaunchCleanup.\(UUID().uuidString)"
         let defaults = try #require(TestDefaults.suite(suite))
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestFolder.run
             .appendingPathComponent("macremote-launch-cleanup-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return (defaults, suite, directory.appendingPathComponent("tools.json"))

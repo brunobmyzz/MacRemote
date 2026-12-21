@@ -309,7 +309,7 @@ struct AddedMCPServersTests {
 // MARK: - Helpers
 
 private func makeHome() throws -> URL {
-    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let home = TestFolder.run.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     return home
 }

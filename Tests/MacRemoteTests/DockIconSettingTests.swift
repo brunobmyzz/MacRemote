@@ -10,7 +10,7 @@ struct DockIconSettingTests {
         let suite = "MacRemoteDockIconSettingTests.\(UUID().uuidString)"
         let defaults = try #require(TestDefaults.suite(suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = ToolRegistryStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ToolRegistryStore(fileURL: TestFolder.run
             .appendingPathComponent(UUID().uuidString).appendingPathComponent("tools.json"))
 
         defaults.set(false, forKey: "MacRemote.menuBarExtraEnabled")

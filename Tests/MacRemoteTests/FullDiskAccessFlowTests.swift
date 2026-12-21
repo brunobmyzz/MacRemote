@@ -118,7 +118,7 @@ private func makeIsolatedDefaults(
 
 @MainActor
 private func makeIsolatedAppModel(userDefaults: UserDefaults) throws -> AppModel {
-    let temporaryDirectory = FileManager.default.temporaryDirectory
+    let temporaryDirectory = TestFolder.run
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     let store = ToolRegistryStore(fileURL: temporaryDirectory.appendingPathComponent("tools.json"))
     return makeTestAppModel(userDefaults: userDefaults, toolStore: store)
