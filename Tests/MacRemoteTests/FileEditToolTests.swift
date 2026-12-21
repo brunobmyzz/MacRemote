@@ -71,6 +71,47 @@ struct FileEditToolTests {
         }
     }
 
+    @Test func writeFileReplacesAFileAndKeepsItsMetadata() async throws {
+        let fileURL = try makeWorkLog()
+        var before = stat()
+        #expect(stat(fileURL.path, &before) == 0)
+
+        let result = try await run(FileTransferToolCatalog.writeFileTool, [
+            "path": .string(fileURL.path),
+            "data": .string("New log"),
+            "encoding": .string("utf8"),
+            "mode": .string("overwrite")
+        ])
+
+        #expect(result.exitCode == 0)
+        #expect(try String(contentsOf: fileURL, encoding: .utf8) == "New log")
+        var after = stat()
+        #expect(stat(fileURL.path, &after) == 0)
+        #expect(after.st_birthtimespec.tv_nsec == before.st_birthtimespec.tv_nsec)
+        try expectMetadataSurvived(fileURL)
+    }
+
+    /// A Write File call that can't work, or whose bytes are a guess, never
+    /// reaches the owner.
+    @Test func writeFileIsCheckedBeforeTheOwnerIsAsked() async throws {
+        let folder = try makeWorkLog().deletingLastPathComponent().path
+        let tool = FileTransferToolCatalog.writeFileTool
+        func call(_ name: String, _ data: String, _ encoding: String?) -> [String: ToolArgumentValue] {
+            var arguments: [String: ToolArgumentValue] = ["path": .string(folder + "/" + name), "data": .string(data)]
+            arguments["encoding"] = encoding.map { .string($0) }
+            return arguments
+        }
+
+        #expect(refusal(tool, call("new.txt", "test", nil))?.contains("encoding") == true)
+        #expect(refusal(tool, call("new.txt", "Hello there.", "base64"))?.contains("utf8") == true)
+        #expect(refusal(tool, call("no/such/new.txt", "x", "utf8"))?.contains("folder in path does not exist") == true)
+        #expect(refusal(tool, call("log.md", "x", "utf8"))?.contains("already exists") == true)
+        #expect(refusal(tool, call("empty.txt", "", "utf8")) == nil)
+        let result = try await run(tool, call("empty.txt", "", "utf8"))
+        #expect(result.exitCode == 0)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: folder + "/empty.txt")).isEmpty)
+    }
+
     @Test func appendAddsTextAtTheEndAndChangesNothingElse() async throws {
         let fileURL = try makeWorkLog()
         let entry = "\r\n\r\n## Wednesday\r\nWrote the D85 entry ✅"

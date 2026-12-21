@@ -2682,10 +2682,19 @@ final class LocalMCPServer: @unchecked Sendable {
             // owner is never asked about it. Like any argument, it is checked
             // before approval.
             if Self.offersRunInBackground(tool) {
-                if let flag = rawArguments[Self.runInBackgroundArgument], !Self.isJSONBoolean(flag) {
+                if let flag = rawArguments[Self.runInBackgroundArgument], !(flag is NSNull), !Self.isJSONBoolean(flag) {
                     throw ToolValidationError.constraintViolation("\(Self.runInBackgroundArgument) must be true or false.")
                 }
                 arguments[Self.runInBackgroundArgument] = nil
+            }
+            // Some apps send null for an optional argument they leave out. A
+            // bridged tool's arguments are its server's to read, and a JSON
+            // argument may mean null.
+            if tool.backend == .native || tool.backend == .process {
+                for parameter in tool.parameters
+                where !parameter.required && parameter.kind != .json && arguments[parameter.name] == .json(.null) {
+                    arguments[parameter.name] = nil
+                }
             }
 
             // Before the approval gate: the owner should only ever be asked

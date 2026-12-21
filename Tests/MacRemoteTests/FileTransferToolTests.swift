@@ -209,6 +209,7 @@ struct FileTransferToolTests {
             parameters: [
                 "path": .string(fileURL.path),
                 "data": .string(Data("second".utf8).base64EncodedString()),
+                "encoding": .string("base64"),
                 "mode": .string("create")
             ]
         )
@@ -228,6 +229,7 @@ struct FileTransferToolTests {
             parameters: [
                 "path": .string(fileURL.path),
                 "data": .string(Data("next".utf8).base64EncodedString()),
+                "encoding": .string("base64"),
                 "mode": .string("overwrite")
             ]
         )
@@ -239,6 +241,7 @@ struct FileTransferToolTests {
             parameters: [
                 "path": .string(fileURL.path),
                 "data": .string(Data("end".utf8).base64EncodedString()),
+                "encoding": .string("base64"),
                 "mode": .string("append")
             ]
         )
@@ -711,6 +714,8 @@ struct FileTransferToolTests {
             .string("file://" + home.appendingPathComponent("Documents").path + "/..%2F.ssh%2Fid_rsa"),
             // A variable a server may expand; its value can't be known here.
             .string("$HOME/.ssh/id_rsa"),
+            .string("$HOME"),
+            .string("$AAPL/.ssh"),
             .string(home.deletingLastPathComponent().path + "/${USER}/.ssh/id_rsa"),
             .string("${HOME:-/x}/.ssh/id_rsa"),
             // A relative file URL that climbs once a server decodes it.
@@ -728,6 +733,7 @@ struct FileTransferToolTests {
             "relative": .json(.string("notes.txt")),
             "sentence": .json(.string("Wait... then go on.")),
             "price": .json(.string("$HOME is a variable; it costs $5")),
+            "stock": .json(.string("$AAPL")),
             "filter": .json(.string("$ENV.PATH"))
         ])
     }

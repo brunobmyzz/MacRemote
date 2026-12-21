@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import MacRemote
 
@@ -27,7 +28,6 @@ struct WelcomeToolChoicesTests {
         #expect(starter.presets.count == 1)
         #expect(starter.presets[0].capability == .readOnly)
         #expect(starter.presets[0].executablePath == "/bin/date")
-        #expect(WelcomeToolChoices.initialSelection(in: choices) == ["set.detected_clis"])
         #expect(WelcomeToolChoices.addButtonTitle(selectedCount: 0, newCount: 0) == "Add Tools")
 
         let selected = WelcomeToolChoices.selectedPresets(
@@ -41,6 +41,33 @@ struct WelcomeToolChoicesTests {
         let tool = try selected[0].draft.makeTool(id: selected[0].toolID)
         #expect(tool.name == "Current Date")
         #expect(tool.capability == .readOnly)
+    }
+
+    /// D107: accepting the setup window's own choice has to leave a tool
+    /// shared, or the connection can't start.
+    @MainActor
+    @Test("The default choice can start the connection")
+    func defaultChoiceSharesATool() throws {
+        let choices = WelcomeToolChoices.bundles(
+            catalogBundles: DefaultToolPresetCatalog.presetSets,
+            currentDatePreset: DefaultToolPresetCatalog.preset(id: WelcomeToolChoices.currentDatePresetID)
+        )
+        let selected = WelcomeToolChoices.selectedPresets(
+            in: choices,
+            selectedBundleIDs: WelcomeToolChoices.initialSelection(in: choices)
+        )
+        let defaults = try #require(TestDefaults.suite("welcome-\(UUID().uuidString)"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("macremote-welcome-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = makeTestAppModel(
+            userDefaults: defaults,
+            toolStore: ToolRegistryStore(fileURL: folder.appendingPathComponent("tools.json"))
+        )
+
+        #expect(model.addUserTools(from: selected, sourceName: "Setup") == nil)
+
+        #expect(WelcomeToolChoices.canStartConnection(sharedToolCount: model.toolExposureSummary.total))
+        #expect(WelcomeToolChoices.notSharedCount(selected) == model.tools.count { !model.isToolExposed($0) })
     }
 
     @Test("Current Date stays an explicit choice beside existing bundles")

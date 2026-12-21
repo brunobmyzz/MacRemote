@@ -85,7 +85,9 @@ struct NativeToolExecutor: Sendable {
         case .fsReadFile:
             result = await offloaded(until: deadline) { _ in fsReadFile(parameters: parameters) }
         case .fsWriteFile:
-            result = await offloaded(until: deadline) { _ in fsWriteFile(parameters: parameters) }
+            result = await offloaded(until: deadline) { gate in
+                fsWriteFile(parameters: parameters, commit: gate.commit)
+            }
         case .fsAppendFile, .fsReplaceInFile:
             result = await offloaded(until: deadline) { gate in
                 fsEditFile(nativeToolID, parameters: parameters, commit: gate.commit)
@@ -535,81 +537,77 @@ struct NativeToolExecutor: Sendable {
         bytesRead == 0 || nextOffset >= preReadFileSize
     }
 
-    private func fsWriteFile(parameters: [String: ToolArgumentValue]) -> NativeOperationResult {
-        guard let rawData = requiredString(named: "data", in: parameters) else {
-            return .failure(.missingParameter("data"))
-        }
-
-        let resolvedPath: String
-        switch editPath(in: parameters) {
-        case .success(let path): resolvedPath = path
+    /// Runs a Write File call. A new or replaced file is saved the way the
+    /// edit tools save, so a replaced one keeps its Finder tags, permissions,
+    /// and creation date. Appending writes at the end of the file in place:
+    /// a large file arrives as many appends, and copying it each time would
+    /// be slow. `commit` is the timeout gate from `offloaded`.
+    private func fsWriteFile(
+        parameters: [String: ToolArgumentValue],
+        commit: () -> Bool
+    ) -> NativeOperationResult {
+        let write: PlannedWrite
+        switch planWrite(parameters) {
+        case .success(let planned): write = planned
         case .failure(let failure): return .failure(failure)
         }
+        if let target = write.target {
+            let failure = save(target, commit: commit) { temporary in
+                try FileHandle(fileDescriptor: temporary, closeOnDealloc: false).write(contentsOf: write.payload)
+            }
+            if let failure { return .failure(failure) }
+        } else {
+            do {
+                let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: write.path))
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                guard commit() else { return .failure(.timedOut) }
+                try handle.write(contentsOf: write.payload)
+            } catch {
+                return .failure(.ioError("Could not append to file: \(error.localizedDescription)"))
+            }
+        }
+        return .success([
+            "path": write.path,
+            "bytes_written": write.payload.count,
+            "mode": write.mode
+        ])
+    }
 
-        let encoding = string(named: "encoding", in: parameters, default: "base64").lowercased()
-        let mode = string(named: "mode", in: parameters, default: "create").lowercased()
-
+    /// A Write File call worked out without changing anything. `target` is
+    /// nil when the bytes go at the end of an existing file.
+    private struct PlannedWrite {
+        let path: String
         let payload: Data
-        switch encoding {
-        case "base64":
-            guard let decoded = Data(base64Encoded: rawData) else {
-                return .failure(.invalidEncoding)
-            }
-            payload = decoded
-        case "utf8":
-            guard let decoded = rawData.data(using: .utf8) else {
-                return .failure(.invalidEncoding)
-            }
-            payload = decoded
-        default:
+        let mode: String
+        let target: SaveTarget?
+    }
+
+    /// The bytes a Write File call saves and where, or why it can't. Runs
+    /// before the owner is asked, and again for the write itself.
+    private func planWrite(_ parameters: [String: ToolArgumentValue]) -> Result<PlannedWrite, NativeExecutionFailure> {
+        let path: String
+        switch editPath(in: parameters) {
+        case .success(let resolved): path = resolved
+        case .failure(let failure): return .failure(failure)
+        }
+        // Present, not necessarily non-empty: no data makes an empty file.
+        guard let text = parameters["data"]?.stringValue else {
+            return .failure(.missingParameter("data"))
+        }
+        guard let payload = parameters["encoding"]?.stringValue == "utf8" ? Data(text.utf8) : Data(base64Encoded: text) else {
             return .failure(.invalidEncoding)
         }
-
-        let fileURL = URL(fileURLWithPath: resolvedPath)
-        let exists = FileManager.default.fileExists(atPath: resolvedPath)
-
-        switch mode {
-        case "create":
-            if exists {
-                return .failure(.alreadyExists)
-            }
-            do {
-                try payload.write(to: fileURL, options: .atomic)
-            } catch {
-                return .failure(.ioError("Could not create file: \(error.localizedDescription)"))
-            }
-        case "overwrite":
-            do {
-                try payload.write(to: fileURL, options: .atomic)
-            } catch {
-                return .failure(.ioError("Could not overwrite file: \(error.localizedDescription)"))
-            }
-        case "append":
-            if exists {
-                do {
-                    let handle = try FileHandle(forWritingTo: fileURL)
-                    defer { try? handle.close() }
-                    try handle.seekToEnd()
-                    try handle.write(contentsOf: payload)
-                } catch {
-                    return .failure(.ioError("Could not append to file: \(error.localizedDescription)"))
-                }
-            } else {
-                do {
-                    try payload.write(to: fileURL, options: .atomic)
-                } catch {
-                    return .failure(.ioError("Could not create file for append: \(error.localizedDescription)"))
-                }
-            }
-        default:
-            return .failure(.invalidMode)
+        let mode = string(named: "mode", in: parameters, default: "create")
+        if mode == "append", FileManager.default.fileExists(atPath: path) {
+            return .success(PlannedWrite(path: path, payload: payload, mode: mode, target: nil))
         }
-
-        return .success([
-            "path": resolvedPath,
-            "bytes_written": payload.count,
-            "mode": mode
-        ])
+        return openTarget(at: path)
+            .mapError { $0.code == "not_found" ? .folderNotFound : $0 }
+            .flatMap { target in
+                guard target.original == nil || mode == "overwrite" else { return .failure(.alreadyExists) }
+                return .success(PlannedWrite(path: path, payload: payload, mode: mode, target: target))
+            }
     }
 
     /// An Append to File or Replace in File call worked out against the file
@@ -1495,9 +1493,10 @@ struct NativeToolExecutor: Sendable {
     /// before the owner is asked, so a call that would fail (a missing file,
     /// a file that is not UTF-8 text or that this app cannot save, a find
     /// text that does not appear exactly once) is refused without a prompt.
-    /// A Write File call is checked for its path alone. Other tools pass.
+    /// A Write File call is checked the same way: its bytes, its folder, and
+    /// the file it would create or replace. Other tools pass.
     func validateEdit(of tool: ToolDefinition, parameters: [String: ToolArgumentValue]) throws {
-        if tool.nativeToolID == .fsWriteFile, case .failure(let failure) = editPath(in: parameters) {
+        if tool.nativeToolID == .fsWriteFile, case .failure(let failure) = planWrite(parameters) {
             throw ToolValidationError.constraintViolation(failure.message)
         }
         guard let nativeToolID = tool.nativeToolID,
@@ -1710,13 +1709,8 @@ struct NativeToolExecutor: Sendable {
         )
         static let invalidEncoding = Self(
             code: "invalid_encoding",
-            message: "Data encoding is invalid.",
-            stderr: "Use encoding base64 or utf8."
-        )
-        static let invalidMode = Self(
-            code: "invalid_mode",
-            message: "Write mode is invalid.",
-            stderr: "Use mode create, overwrite, or append."
+            message: "data is not valid base64. To write text, set encoding to utf8.",
+            stderr: "Data is not valid base64."
         )
         static let fileNotFound = Self(
             code: "not_found",
@@ -1738,7 +1732,7 @@ struct NativeToolExecutor: Sendable {
         )
         static let folderNotFound = Self(
             code: "not_found",
-            message: "The folder in path does not exist. Upload File saves only into a folder that already exists.",
+            message: "The folder in path does not exist. Files are saved only into a folder that already exists.",
             stderr: "Folder does not exist."
         )
 

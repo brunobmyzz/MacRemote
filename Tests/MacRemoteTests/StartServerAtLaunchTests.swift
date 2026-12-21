@@ -34,6 +34,25 @@ struct StartServerAtLaunchTests {
         #expect(!relaunched.logs.contains { $0.message.contains("didn't run") })
     }
 
+    /// An app on this Mac was given the local address, port included.
+    @Test func aRelaunchKeepsTheLocalAddress() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var addresses: [URL?] = []
+        for _ in 0..<2 {
+            let model = try makeModel()
+            model.hasCompletedWelcome = true
+            let tool = try #require(SkillToolCatalog.builtInTools.first)
+            #expect(model.setToolEnabled(id: tool.id, enabled: true) == nil)
+            model.setStartServerAtLaunch(true)
+            await model.startServerAtLaunchIfEnabled()
+            addresses.append(model.localServerURL)
+            model.stopLocalServer()
+        }
+
+        #expect(addresses[0] != nil)
+        #expect(addresses[0] == addresses[1])
+    }
+
     @Test func nothingStartsBeforeWelcomeIsFinishedOrWithTheSettingOff() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let model = try makeModel()

@@ -4627,6 +4627,52 @@ struct MCPUISupportTests {
         #expect(text.contains("banana"))
     }
 
+    /// Some apps send null for an optional argument they leave out.
+    @Test func nullForAnOptionalArgumentMeansLeftOut() async throws {
+        let coordinator = OAuthCoordinator()
+        let tool = ToolDefinition(
+            id: "test_optional",
+            name: "Optional Test",
+            summary: "Echo with an optional limit.",
+            executablePath: "/bin/echo",
+            argumentPattern: ["{word}", "{limit}"],
+            parameters: [
+                ToolParameter(name: "word", title: "Word", kind: .string),
+                ToolParameter(name: "limit", title: "Limit", kind: .integer, required: false, defaultValue: "7")
+            ],
+            capability: .readOnly,
+            timeoutSeconds: 2,
+            outputByteLimit: 1024
+        )
+        let server = LocalMCPServer(
+            instanceID: "test-instance",
+            tools: [tool],
+            authCoordinator: coordinator,
+            toolExecutor: ConfiguredToolExecutor(tools: [tool], environment: [:])
+        )
+        let port = try server.start()
+        defer { server.stop() }
+        let base = URL(string: "http://127.0.0.1:\(port)")!
+        try await waitForServerReady(base: base)
+        let accessToken = try await authorizedAccessToken(base: base, coordinator: coordinator, server: server)
+        func call(_ arguments: [String: Any]) async throws -> [String: Any]? {
+            let answer = try await postJSON(
+                url: base.appendingPathComponent("mcp/test-instance"),
+                bearerToken: accessToken,
+                headers: ["MCP-Protocol-Version": "2025-11-25"],
+                body: [
+                    "jsonrpc": "2.0", "id": "null", "method": "tools/call",
+                    "params": ["name": "test_optional", "arguments": arguments]
+                ]
+            )
+            return (answer.json["result"] as? [String: Any])?["structuredContent"] as? [String: Any]
+        }
+
+        #expect(try await call(["word": "hi", "limit": NSNull()])?["stdout"] as? String == "hi 7\n")
+        // A required argument still has to be there.
+        #expect(try await call(["word": NSNull()])?["reason"] as? String == "invalid_argument")
+    }
+
     @Test func unavailableExecutableReturnsPathFreeCallToolResult() async throws {
         let coordinator = OAuthCoordinator()
         let missingPath = FileManager.default.temporaryDirectory

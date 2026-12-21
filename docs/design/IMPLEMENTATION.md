@@ -104,7 +104,7 @@ so it stays app-assignable — but **approvals never navigate** (D4).
 | `ApprovalWindowView.swift` | Floating-window host; "1 of N" paging over `pendingInterrupts`; reports the card on screen through `AppModel.presentedInterruptID` (D70) | §5.4 |
 | `ActivityView.swift` | Log list, level + Events/Everything filters, Export/Copy/Clear | §5.5 |
 | `SettingsView.swift` | General / Notifications / Security panes. General holds **Keep Sign-Ins Fresh** (D103, bound to `AppModel.keepSignInsFresh`) and splits into `ConnectorSetupSteps`, `ConnectorSignInMethodRow` (read-only), `ConnectorAdvancedSignIn` (**the only** `setConnectorAuthMode` call site), `ResultCardsSettingsSection` (own file, `ResultCardsSettingsSection.swift`, D77), `StartupSettingsSection` (Open at login and Go public at launch, D76), and `CloudflareHelperSettingsSection` | §5.6 |
-| `WelcomeView.swift` | Five-screen onboarding; reuses ConnectionHero + ApprovalCard + AccessFixer; S2 keeps all catalog bundles and adds an explicit optional Current Date starter card for Macs with no optional CLIs; S4 chooses Instant Link or hands Your Domain off to the expanded Address form; S1 flags copies running outside `/Applications` | §3, D59 |
+| `WelcomeView.swift` | Five-screen onboarding; reuses ConnectionHero + ApprovalCard + AccessFixer; S2 keeps all catalog bundles and adds a Current Date starter card, preselected with the detected tools so the connection can start (D107); S4 chooses Instant Link or hands Your Domain off to the expanded Address form; S1 flags copies running outside `/Applications` | §3, D59, D107 |
 
 ## Design system (`Views/DesignSystem/`) — replaces the old `SharedViews.swift`
 

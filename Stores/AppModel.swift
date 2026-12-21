@@ -385,6 +385,7 @@ final class AppModel {
     private static let warnBeforeQuitWhileSharingKey = "MacRemote.warnBeforeQuitWhileSharing"
     private static let tailnetSharingEnabledKey = "MacRemote.tailnet.enabled"
     private static let tailnetPortKey = "MacRemote.tailnet.port"
+    private static let lastServerPortKey = "MacRemote.server.lastPort"
     private static let setupChecklistEnabledKey = "MacRemote.setupChecklistEnabled"
     private static let goPublicAtLaunchHostnameKey = "MacRemote.goPublicAtLaunch.hostname"
     private static let startServerAtLaunchKey = "MacRemote.startServerAtLaunch"
@@ -1080,9 +1081,12 @@ final class AppModel {
                 }
             }
             // A deployed Your Domain reaches this server only on the port it
-            // was deployed with, so that port is asked for first.
+            // was deployed with, so that port is asked for first. Without
+            // one, the last port is, so apps on this Mac keep their address.
             let deployedPort = savedCloudflareDomain?.localPort.flatMap { UInt16(exactly: $0) }
-            let port = try server.start(preferredPort: deployedPort)
+            let lastPort = UInt16(exactly: userDefaults.integer(forKey: Self.lastServerPortKey))
+            let port = try server.start(preferredPort: deployedPort ?? lastPort)
+            userDefaults.set(Int(port), forKey: Self.lastServerPortKey)
             let url = URL(string: "http://127.0.0.1:\(port)")!
             localServer = server
             localServerURL = url

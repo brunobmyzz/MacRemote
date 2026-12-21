@@ -193,7 +193,8 @@ enum FileTransferToolCatalog {
             summary: """
             Write bytes to an absolute file path. Binary-safe native operation with no shell. \
             Expands a leading tilde to the home directory; relative paths are rejected. \
-            Supply data as base64 (default) or utf8. Modes: create (fail if the file exists), overwrite, or append. \
+            encoding says what data is: utf8 for text, base64 for bytes. Empty data makes an empty file. \
+            Modes: create (default; fails if the file exists), overwrite, or append. The folder must already exist. \
             One call carries at most \(writeFileDataCharacterLimit) characters of data; send a larger file in parts, the first with create and the rest with append. \
             Requires host approval before execution.
             """,
@@ -212,12 +213,13 @@ enum FileTransferToolCatalog {
                     kind: .string,
                     maximumLength: writeFileDataCharacterLimit
                 ),
+                // Required: text and base64 can look alike ("test" is both), so
+                // a guess would save the wrong bytes.
                 ToolParameter(
                     name: "encoding",
                     title: "Encoding",
+                    description: "utf8 when data is text, base64 when it is encoded bytes.",
                     kind: .string,
-                    required: false,
-                    defaultValue: "base64",
                     allowedValues: ["base64", "utf8"]
                 ),
                 ToolParameter(

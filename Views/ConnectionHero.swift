@@ -6,7 +6,7 @@ import SwiftUI
 /// The nine compound-honest states of the connection object (SPEC §4.1 table).
 enum ConnectionHeroState: Equatable {
     case off
-    /// "Add a tool to start" — Start stays visible but disabled (DA-4).
+    /// "Share a tool to start" — Start stays visible but disabled (DA-4).
     case zeroTools
     case starting
     /// `canGoPublic` is false while cloudflared is missing; the Address card
@@ -246,7 +246,7 @@ struct ConnectionHero: View {
     private var statusWord: String {
         switch state {
         case .off: "Off"
-        case .zeroTools: "Add a tool to start"
+        case .zeroTools: "Share a tool to start"
         case .starting: "Starting"
         case .local(_, _, let onTailnet): onTailnet ? "On your tailnet" : "Local only"
         case .publicPending: "Waiting for Cloudflare…"

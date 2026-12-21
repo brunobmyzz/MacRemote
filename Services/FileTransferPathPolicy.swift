@@ -153,7 +153,8 @@ struct FileTransferPathPolicy: Sendable {
     /// refused because it could climb out of the empty folder these tools run
     /// in. So is a path with an environment variable in it (`$HOME/…`,
     /// `/Users/${USER}/…`): a program or server may expand it, and what it
-    /// would become can't be known here. Any other value names nothing
+    /// would become can't be known here. A stock symbol such as `$AAPL` is
+    /// text, unless a variable has that name. Any other value names nothing
     /// outside the empty folder.
     ///
     /// With `refusingURLs`, for a program run from its command line, a value
@@ -167,7 +168,8 @@ struct FileTransferPathPolicy: Sendable {
         }
         // `$NAME` or any `${…}` form, `${NAME:-default}` included.
         let variable = #"\$(\{|[A-Za-z_])"#
-        if value.range(of: #"^\$(\{|[A-Za-z_][A-Za-z0-9_]*(/|$))"#, options: .regularExpression) != nil {
+        if !Self.isStockSymbol(value),
+           value.range(of: #"^\$(\{|[A-Za-z_][A-Za-z0-9_]*(/|$))"#, options: .regularExpression) != nil {
             throw PathError.invalidPath
         }
         // A relative file URL names nothing, unless it climbs once decoded.
@@ -192,6 +194,15 @@ struct FileTransferPathPolicy: Sendable {
                 throw PathError.holdsProtectedFolder
             }
         }
+    }
+
+    /// `$` and up to five capital letters, and nothing else, that name no
+    /// variable set here.
+    private static func isStockSymbol(_ value: String) -> Bool {
+        let name = String(value.dropFirst())
+        return value.range(of: #"^\$[A-Z]{1,5}$"#, options: .regularExpression) != nil
+            && !["HOME", "PWD"].contains(name)
+            && ProcessInfo.processInfo.environment[name] == nil
     }
 
     private static func climbs(_ value: String) -> Bool {

@@ -560,7 +560,8 @@ could otherwise read any file. Such a tool can only be pointed at files inside
 the allowed folders: a value that names a path (an absolute path, `~`, `~/…`,
 `~name/…` for a user on this Mac, or a `file:` URL) must be reachable and must not be a folder that holds a protected location (a search
 of the home folder would walk into `~/.ssh`), a value containing `..` is
-refused, so is a path with an environment variable in it (`$HOME/…`), and
+refused, so is a path with an environment variable in it (`$HOME/…`; a lone
+stock symbol such as `$AAPL` is text unless a variable has that name), and
 tool processes start in an empty folder. A bridged tool its server marks
 read-only gets the same check on every string in its arguments, trimmed as a
 server might trim it; only text of several lines is left alone. A stdio MCP

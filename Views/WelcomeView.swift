@@ -27,9 +27,8 @@ private enum WelcomeScreen: Int, CaseIterable, Identifiable {
     }
 }
 
-/// Keeps the clean-Mac starter choice explicit and testable without inventing
-/// a second catalog. The preset remains inert until the user selects its card
-/// and presses Add Tools.
+/// The tool choices of the setup window, testable without it. Nothing is
+/// added until the user presses Add Tools.
 enum WelcomeToolChoices {
     static let currentDateBundleID = "welcome.current-date"
     static let currentDatePresetID = "preset.utilities.current_date"
@@ -52,8 +51,11 @@ enum WelcomeToolChoices {
         ]
     }
 
+    /// The detected tools and Current Date (D107). The detected tools are
+    /// Flexible Commands, which start Not Shared, and the server needs one
+    /// shared tool to start.
     static func initialSelection(in bundles: [DefaultToolPresetSet]) -> Set<String> {
-        bundles.contains(where: { $0.id == "set.detected_clis" }) ? ["set.detected_clis"] : []
+        Set(bundles.map(\.id)).intersection(["set.detected_clis", currentDateBundleID])
     }
 
     static func selectedPresets(
@@ -72,6 +74,12 @@ enum WelcomeToolChoices {
     /// Flexible Command, since nothing can check what its arguments do.
     static func asksFirstCount(_ presets: [DefaultToolPreset]) -> Int {
         presets.count { $0.capability != .readOnly || $0.mode == .cliAdapter }
+    }
+
+    /// How many presets start Not Shared once added: every Flexible Command
+    /// (`AppModel.addUserTools`).
+    static func notSharedCount(_ presets: [DefaultToolPreset]) -> Int {
+        presets.count { $0.mode == .cliAdapter }
     }
 
     static func canStartConnection(sharedToolCount: Int) -> Bool {
@@ -325,6 +333,11 @@ struct WelcomeView: View {
                     Text("\(selectedAsksFirstCount) will ask you before running")
                         .countText()
                 }
+                if selectedNotSharedCount > 0 {
+                    Text("·")
+                    Text("\(selectedNotSharedCount) start Not Shared")
+                        .countText()
+                }
                 if !selectedPresets.isEmpty && newSelectedCount == 0 {
                     Text("·")
                     Text("all already on this Mac")
@@ -356,6 +369,10 @@ struct WelcomeView: View {
 
     private var selectedAsksFirstCount: Int {
         WelcomeToolChoices.asksFirstCount(selectedPresets)
+    }
+
+    private var selectedNotSharedCount: Int {
+        WelcomeToolChoices.notSharedCount(selectedPresets)
     }
 
     private func loadBundles() {
@@ -804,7 +821,7 @@ struct WelcomeView: View {
                 appModel.startTunnel()
             }
         }
-        actions.openTools = { screen = .pickTools }
+        actions.openTools = openTools
         actions.copyPublicURL = { appModel.copyPublicURL() }
         return actions
     }
@@ -1193,6 +1210,17 @@ struct WelcomeView: View {
         case .connectApp:
             closeWelcome()
         }
+    }
+
+    /// With tools added but none shared, adding more may not help: the Tools
+    /// page is where the owner shares one.
+    private func openTools() {
+        guard !appModel.tools.isEmpty else {
+            screen = .pickTools
+            return
+        }
+        closeWelcome()
+        appModel.selection = .tools
     }
 
     /// SPEC §3 skip behavior: closing the flow lands on Connection, where the

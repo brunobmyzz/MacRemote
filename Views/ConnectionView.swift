@@ -235,7 +235,7 @@ struct ConnectionView: View {
         var line: String
         switch heroState {
         case .off: line = "Off"
-        case .zeroTools: line = "Off — add a tool to start"
+        case .zeroTools: line = "Off — share a tool to start"
         case .starting: line = "Starting"
         case .local(_, _, let onTailnet): line = onTailnet ? "On your tailnet" : "Local only"
         case .publicPending: line = "Waiting for Cloudflare"

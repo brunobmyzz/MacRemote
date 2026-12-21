@@ -108,10 +108,10 @@ Ten built-in tools move and edit files, if the owner shared them.
   true. Use `encoding: "utf8"` for text. For a whole file, use
   `filesystem_download_file` instead.
 - `filesystem_write_file` asks first. Its `data` holds at most 98,304
-  characters per call. `encoding` defaults to `base64`, so one call carries
-  about 72 KiB of file bytes; with `encoding: "utf8"`, `data` is the text
-  itself. Send a larger file in parts: the first with `mode: "create"`, the
-  rest with `mode: "append"`.
+  characters per call. Always pass `encoding`: `utf8` when `data` is text, or
+  `base64` for bytes; one call then carries about 72 KiB of file bytes. The
+  folder must already exist. Send a larger file in parts: the first with
+  `mode: "create"`, the rest with `mode: "append"`.
 - `filesystem_append_file` and `filesystem_replace_in_file` ask first. They
   change an existing UTF-8 text file without sending the rest of it; prefer
   them to writing the whole file again. Append adds text at the end, exactly

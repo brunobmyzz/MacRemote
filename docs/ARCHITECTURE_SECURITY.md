@@ -716,7 +716,9 @@ the rule is by shape (`FileTransferPathPolicy.requireReachable`):
 - A value with a `..` component is refused.
 - A path with an environment variable in it (`$HOME/…`, `/Users/${USER}/…`,
   any `${…}` form) is refused: a program or server may expand it, and its value cannot be known
-  here.
+  here. A stock symbol (`$` and up to five capital letters, alone, such as
+  `$AAPL`) is text, unless it is `$HOME`, `$PWD`, or a variable set for
+  MacRemote.
 - For a process tool, a value that is no path but holds `:/` is refused: a
   URL, or a path behind a protocol name. Many programs fetch or open those
   where a file is expected: ffprobe reads any text file through
@@ -792,7 +794,9 @@ Reading needs no approval, so allowing a folder lets a connected app read
 everything in it. `filesystem_write_file` is a Write tool and asks first. One
 call carries at most 96 KiB of characters, because the server accepts requests
 up to 128 KiB; a larger file is sent in parts, the first with `create` and the
-rest with `append`. `filesystem_append_file` and `filesystem_replace_in_file`
+rest with `append`. The app must say whether `data` is text or base64, since
+some text is both. The call is checked before the owner is asked, and a new or
+replaced file is saved the way the edit tools below save. `filesystem_append_file` and `filesystem_replace_in_file`
 are Write tools too and ask first. They edit only an existing regular file of
 UTF-8 text, at most 10 MiB, with a single hard link, that the app can write,
 and check the file, and for a replace that `find` appears exactly once, before

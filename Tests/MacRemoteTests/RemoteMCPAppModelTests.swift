@@ -720,6 +720,7 @@ extension MCPUpstreamOAuthTests {
         try await context.signIn(to: candidate)
 
         let unchanged = context.model.mcpServerSignInOptions(candidateID: candidate.id)
+        #expect(unchanged.canReplace(unchanged))
         #expect(context.model.changeMCPServerSignInOptions(candidateID: candidate.id, to: unchanged) == nil)
 
         #expect(context.signIns.isSignedIn(context.service.url))

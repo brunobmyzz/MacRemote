@@ -427,9 +427,11 @@ enum ToolArgumentResolver {
 
     /// Required string parameters that may still be empty. A required string
     /// is otherwise refused when empty. The `replace` of Replace in File and
-    /// Edit Skill must be given, and an empty one deletes the passage.
+    /// Edit Skill must be given, and an empty one deletes the passage. The
+    /// `data` of Write File must be given, and an empty one makes an empty file.
     private static func allowsEmptyString(_ parameter: ToolParameter, of tool: ToolDefinition) -> Bool {
-        (tool.nativeToolID == .fsReplaceInFile || tool.nativeToolID == .skillsEdit) && parameter.name == "replace"
+        if tool.nativeToolID == .fsWriteFile { return parameter.name == "data" }
+        return (tool.nativeToolID == .fsReplaceInFile || tool.nativeToolID == .skillsEdit) && parameter.name == "replace"
     }
 
     private static func validateNativeConstraints(

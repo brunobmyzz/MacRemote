@@ -156,6 +156,8 @@ struct MCPServerSignInOptionsSheet: View {
 
             if options != request.saved {
                 FormNote(consequence)
+            } else if options.method == .ownApp {
+                FormNote("If \(request.serverName) moved its sign-in, save your app again to sign in there.")
             }
 
             if let error {
@@ -172,7 +174,7 @@ struct MCPServerSignInOptionsSheet: View {
                 Button("Save") { save() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.glassProminent)
-                    .disabled(options == request.saved || options.problem != nil)
+                    .disabled(!options.canReplace(request.saved))
             }
         }
         .padding(Space.s5)

@@ -57,6 +57,13 @@ struct MCPServerSignInOptions: Equatable, Sendable {
         }
     }
 
+    /// Whether saving this over `saved` does anything. An app the owner
+    /// registered can be saved again unchanged: that lets it sign in at
+    /// another service after its server moved there.
+    func canReplace(_ saved: Self) -> Bool {
+        problem == nil && (self != saved || method == .ownApp)
+    }
+
     /// What to keep in the Keychain for this choice; nil for nothing. Throws
     /// what is wrong with the input, in the words the sheet shows.
     func access(replacing saved: MCPServerAccess? = nil) throws -> MCPServerAccess? {
