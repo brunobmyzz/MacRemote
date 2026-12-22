@@ -82,6 +82,7 @@ private struct GeneralSettingsPane: View {
             }
 
             CloudflareHelperSettingsSection()
+            UpdatesSettingsSection()
         }
         .formStyle(.grouped)
         .toggleStyle(.deferredFormSwitch)
@@ -1049,6 +1050,76 @@ private struct SecuritySettingsPane: View {
         pasteboard.clearContents()
         pasteboard.setString(value, forType: .string)
         appModel.appendLog(level: .info, auditLine)
+    }
+}
+
+// MARK: - Updates
+
+/// Settings › General ▸ Updates. Read-only check against GitHub's release
+/// feed: when a newer version exists, the owner opens its release page and
+/// installs it. MacRemote never downloads or replaces its own bundle.
+private struct UpdatesSettingsSection: View {
+    @Environment(AppModel.self) private var appModel
+
+    private var store: AppUpdateStore { appModel.appUpdateStore }
+
+    var body: some View {
+        Section("Updates") {
+            LabeledContent("Version") {
+                Text(store.currentVersion)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+
+            HStack(spacing: Space.s2) {
+                Button("Check for Updates", systemImage: "arrow.triangle.2.circlepath") {
+                    store.checkForUpdates()
+                }
+                .disabled(store.isChecking)
+
+                if store.isChecking {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Checking for updates…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            switch store.state {
+            case .idle, .checking:
+                EmptyView()
+            case .upToDate(let current):
+                Text("MacRemote \(current) is the latest version.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .available(let release):
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text("MacRemote \(release.version) is available.")
+                        .font(TypeRamp.cardTitle)
+                    Button("Open Release Page") {
+                        NSWorkspace.shared.open(release.pageURL)
+                        appModel.appendLog(level: .info, "Opened the MacRemote \(release.version) release page.")
+                    }
+                    Text("This Mac has \(store.currentVersion). Download the new version from the release page to install it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            case .failed(let error):
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text("Couldn't check for updates.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let detail = error.errorDescription {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
     }
 }
 

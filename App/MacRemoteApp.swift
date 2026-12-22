@@ -212,9 +212,17 @@ private struct ApprovalWindowConfigurator: NSViewRepresentable {
 
 struct MacRemoteCommands: Commands {
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     let appModel: AppModel
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") {
+                appModel.appUpdateStore.checkForUpdates()
+                openSettings()
+            }
+        }
+
         CommandMenu("Server") {
             Button("Start Local Server") {
                 appModel.startLocalServer()

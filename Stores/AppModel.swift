@@ -398,6 +398,10 @@ final class AppModel {
     /// of `ExecutableLocator` or the tool preset catalog (it is app
     /// infrastructure, not a user tool).
     let cloudflaredManager: CloudflaredManager
+    /// GitHub release check behind Settings › General ▸ Updates and the app
+    /// menu's Check for Updates…. It only reads the release feed; the owner
+    /// opens the release page and installs a new version.
+    let appUpdateStore: AppUpdateStore
     private let tunnelService: TunnelService
     /// SPEC D93 — Tailscale Serve for the tailnet address. App
     /// infrastructure like Cloudflare's helper, never a tool.
@@ -478,6 +482,7 @@ final class AppModel {
         locateTailscale: @escaping @Sendable () -> String? = TailnetService.installedCommandPath,
         provenanceInspector: any ToolProvenanceInspecting = SecStaticCodeProvenanceInspector(),
         cloudflaredManager: CloudflaredManager? = nil,
+        appUpdateStore: AppUpdateStore? = nil,
         cloudflareRunTokenStore: CloudflareRunTokenStore? = nil,
         helperTetherExecutableURL: URL? = nil,
         runsLaunchActions: Bool = false
@@ -492,6 +497,7 @@ final class AppModel {
         // it is built before anything that can launch or look for the helper.
         let helperManager = cloudflaredManager ?? CloudflaredManager()
         self.cloudflaredManager = helperManager
+        self.appUpdateStore = appUpdateStore ?? AppUpdateStore()
         // Status stays cheap so a refresh never hashes 40 MB on the main actor;
         // a launch proves the bytes first, and a pinned session copy is
         // re-proven rather than swapped.
